@@ -1009,15 +1009,18 @@ var geminiNonChatPrefixes = []string{
 // gemini-2.5-flash-preview-tts and gemini-3.1-flash-tts-preview are the same
 // kind of model.
 //
-// These match on output modality, which is the durable distinction: a model
-// that emits audio or an image cannot answer in text, and refuses the request
-// outright rather than degrading. The cost of matching a token rather than a
+// Most of these match on output modality, which is the durable distinction: a
+// model that emits audio or an image cannot answer in text, and refuses the
+// request outright rather than degrading. Transcription models do emit text,
+// but reject every request carrying a system instruction ("Developer
+// instruction is not enabled for this model"), so they cannot hold a chat. The cost of matching a token rather than a
 // known list is that a future family qualified with the same word for a
 // different reason, say an image-understanding model, would be excluded
 // wrongly; that is preferred to offering a model that cannot answer at all.
 var geminiNonChatSubstrings = []string{
-	"-tts",   // Text to speech; accepts only AUDIO response modalities.
-	"-image", // Image generation, e.g. gemini-2.5-flash-image.
+	"-tts",        // Text to speech; accepts only AUDIO response modalities.
+	"-image",      // Image generation, e.g. gemini-2.5-flash-image.
+	"-transcribe", // Speech to text, e.g. gemini-3.5-transcribe.
 }
 
 // geminiNonChatModel reports whether the model ID names a family that cannot

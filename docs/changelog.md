@@ -12,6 +12,7 @@ project adheres to
 
 ### Fixed
 - OpenAI chat requests with tools no longer fail on models that accept function tools on Chat Completions only at reasoning effort `none`, such as `gpt-6-luna`. OpenAI rejects them with a 400 naming `reasoning_effort` even when the request set no effort, and the client returned that error to the caller; it now moves to `/v1/responses`, where the model takes tools at any effort, and keeps later requests there, unless `openai.Extension{ResponsesAPI}` pins the endpoint
+- `ListModels` and `ListModelsWithMetadata` no longer offer Gemini transcription models such as `gemini-3.5-transcribe`, which reject every chat request with `Developer instruction is not enabled for this model`; identifiers containing `-transcribe` are now excluded alongside the text-to-speech and image models ([#69](https://github.com/pgEdge/pgedge-go-llm-lib/issues/69))
 
 ## [1.0.0] - 2026-11-10
 
