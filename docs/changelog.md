@@ -10,6 +10,8 @@ project adheres to
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-02
+
 ### Fixed
 - OpenAI chat requests with tools no longer fail on models that accept function tools on Chat Completions only at reasoning effort `none`, such as `gpt-6-luna`. OpenAI rejects them with a 400 naming `reasoning_effort` even when the request set no effort, and the client returned that error to the caller; it now moves to `/v1/responses`, where the model takes tools at any effort, and keeps later requests there, unless `openai.Extension{ResponsesAPI}` pins the endpoint
 
