@@ -10,6 +10,9 @@ project adheres to
 
 ## [Unreleased]
 
+### Fixed
+- OpenAI chat requests with tools no longer fail on models that accept function tools on Chat Completions only at reasoning effort `none`, such as `gpt-6-luna`. OpenAI rejects them with a 400 naming `reasoning_effort` even when the request set no effort, and the client returned that error to the caller; it now moves to `/v1/responses`, where the model takes tools at any effort, and keeps later requests there, unless `openai.Extension{ResponsesAPI}` pins the endpoint
+
 ## [1.0.0] - 2026-11-10
 
 This is the first stable release: the library is now a supported pgEdge product, and its public API follows Semantic Versioning from here on, so a breaking change will come only with a new major version. It includes the credential-redaction fix first released in 0.2.0 for advisory [GHSA-8835-xmqj-354h](https://github.com/pgEdge/pgedge-go-llm-lib/security/advisories/GHSA-8835-xmqj-354h), where provider error messages could relay a fragment of the configured API key to callers; anyone still on a release older than 0.2.0 should upgrade.

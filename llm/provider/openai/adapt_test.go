@@ -41,6 +41,10 @@ const (
 
 	responsesEffortRejected = `{"error":{"message":"Unsupported value: 'reasoning.effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}`
 
+	// OpenAI's reply to function tools on Chat Completions for a model
+	// that reasons by default, captured from gpt-6-luna.
+	toolsNeedResponses = `{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}}`
+
 	messagesInvalid = `{"error":{"message":"Invalid value for 'messages'.","type":"invalid_request_error","param":"messages","code":"invalid_value"}}`
 )
 
@@ -783,6 +787,62 @@ func TestAdapt_MessageOnlyEffortRejectionWithTools(t *testing.T) {
 				got[0].body, got[1].body, got[2].body)
 		}
 	})
+}
+
+func TestAdapt_ToolsRejectedOnChatCompletionsRerouted(t *testing.T) {
+	// A model that takes function tools on Chat Completions only at
+	// effort "none" is moved to /v1/responses, whether or not the
+	// request set an effort, and stays there for later calls.
+	tools := []llm.Tool{{Name: "get_weather", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+	for _, effort := range []llm.ReasoningEffort{llm.ReasoningEffortDefault, llm.ReasoningEffortHigh} {
+		t.Run("effort="+string(effort), func(t *testing.T) {
+			modes(t, func(t *testing.T, stream bool) {
+				srv, requests := adaptServer(t, scriptedReply{400, toolsNeedResponses})
+				c := newAdaptClient(t, srv.URL, nil)
+
+				if _, err := call(t, c, stream, llm.ChatRequest{ReasoningEffort: effort, Tools: tools}); err != nil {
+					t.Fatalf("call with tools: %v", err)
+				}
+				if _, err := call(t, c, stream, llm.ChatRequest{ReasoningEffort: effort, Tools: tools}); err != nil {
+					t.Fatalf("second call with tools: %v", err)
+				}
+				got := requests()
+				if len(got) != 3 || got[0].path != "/chat/completions" || got[1].path != "/responses" || got[2].path != "/responses" {
+					t.Fatalf("want /chat/completions then /responses twice, got %v", got)
+				}
+				if effort != llm.ReasoningEffortDefault {
+					if r, ok := got[1].body["reasoning"].(map[string]any); !ok || r["effort"] != string(effort) {
+						t.Errorf("rerouted request should keep the effort: %v", got[1].body)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestAdapt_ToolsRejectionNotReroutedWhenUnsafe(t *testing.T) {
+	// The reroute needs tools on the request and an unpinned endpoint.
+	tools := []llm.Tool{{Name: "get_weather", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+	cases := []struct {
+		name string
+		req  llm.ChatRequest
+		exts []llm.ProviderExtension
+	}{
+		{"no tools", llm.ChatRequest{}, nil},
+		{"pinned to chat completions", llm.ChatRequest{Tools: tools}, []llm.ProviderExtension{Extension{ResponsesAPI: llm.Bool(false)}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			modes(t, func(t *testing.T, stream bool) {
+				srv, requests := adaptServer(t, scriptedReply{400, toolsNeedResponses})
+				c := newAdaptClient(t, srv.URL, nil, tc.exts...)
+				if _, err := call(t, c, stream, tc.req); err == nil {
+					t.Fatal("want an error, got success")
+				}
+				wantPaths(t, requests(), "/chat/completions")
+			})
+		})
+	}
 }
 
 func TestPromptCachingChangesNothing(t *testing.T) {

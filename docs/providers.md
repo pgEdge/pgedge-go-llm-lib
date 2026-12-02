@@ -127,6 +127,9 @@ same client. The provider makes the following adjustments:
   default value.
 - routes the request to the `/v1/responses` endpoint when the
   model is only available through the Responses API.
+- routes the request to the `/v1/responses` endpoint when the
+  model accepts function tools on Chat Completions only with
+  reasoning turned off, as `gpt-6-luna` does.
 
 Each adjustment costs one extra request the first time a client
 meets it; set `Options.Logger` to record the adjustments at the
