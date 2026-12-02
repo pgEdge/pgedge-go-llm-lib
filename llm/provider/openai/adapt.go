@@ -224,6 +224,8 @@ func (c *client) classify(rej *rejection) (param, action string) {
 		return adjustMaxTokens, "sent as max_completion_tokens"
 	case rejectsTemperature(rej, e.Param, e.Code):
 		return adjustTemperature, temperatureAction(rej.effort)
+	case c.toolsRequireResponsesAPI(rej, e.Param, e.Message):
+		return adjustEndpoint, "routed to /v1/responses for function tools"
 	case rejectsReasoningEffort(rej, e.Param, e.Message):
 		// Some models accept tools on Chat Completions only at effort
 		// "none", and a rejection naming reasoning_effort only in its
@@ -286,6 +288,25 @@ func (c *client) requiresResponsesAPI(rej *rejection, param, msg string) bool {
 		return false
 	}
 	return c.forcedRoute() == nil && strings.Contains(msg, "only supported in v1/responses")
+}
+
+// toolsRequireResponsesAPI reports whether Chat Completions refused a
+// request's function tools because the model reasons by default and
+// takes them there only at reasoning effort "none", as gpt-6-luna does:
+// "Function tools with reasoning_effort are not supported for gpt-6-luna
+// in /v1/chat/completions. To use function tools, use /v1/responses or
+// set reasoning_effort to 'none'." OpenAI sends this whether or not the
+// request carried an effort, so it is matched on the tools and on the
+// message pointing at /v1/responses rather than on the effort sent.
+// Moving to /v1/responses keeps the model's reasoning, where forcing
+// effort "none" would silently turn it off.
+func (c *client) toolsRequireResponsesAPI(rej *rejection, param, msg string) bool {
+	if rej.responses || !rej.tools || rej.status != 400 || c.forcedRoute() != nil {
+		return false
+	}
+	namesEffort := param == "reasoning_effort" ||
+		(param == "" && strings.Contains(msg, "reasoning_effort"))
+	return namesEffort && strings.Contains(msg, "/v1/responses")
 }
 
 // learn records an adjustment on the client and logs it at Debug level.
