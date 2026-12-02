@@ -33,8 +33,8 @@ jobs:
             matrix:
                 # 1.26.10 is the minimum declared in go.mod, and is built here
                 # so that the floor is tested rather than merely advertised;
-                # 1.27.3 is the current release.
-                go-version: ['1.26.10', '1.27.3']
+                # 1.27.4 is the current release.
+                go-version: ['1.26.10', '1.27.4']
             fail-fast: false
 
         steps:
@@ -42,7 +42,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
             - name: Set up Go ${{ matrix.go-version }}
-              uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+              uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
               with:
                   go-version: ${{ matrix.go-version }}
                   cache: false
