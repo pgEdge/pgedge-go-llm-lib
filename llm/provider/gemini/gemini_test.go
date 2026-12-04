@@ -3026,6 +3026,7 @@ func TestGeminiNonChatModel(t *testing.T) {
 		"gemini-3-pro-image",
 		"gemini-3-pro-image-preview",
 		"gemini-3.1-flash-lite-image",
+		"gemini-3.5-transcribe",
 		"lyria-3-clip-preview",
 		"lyria-3-pro-preview",
 		"nano-banana-pro-preview",
