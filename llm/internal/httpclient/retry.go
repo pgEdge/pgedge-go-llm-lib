@@ -113,6 +113,12 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 		resp, err := roundTripWithTimeout(t.Inner, req, t.Config.PerAttemptTimeout)
 		if err != nil {
+			// A credential failure would only repeat, so return it
+			// without retrying or calling OnRetry.
+			var ce *CredentialError
+			if errors.As(err, &ce) {
+				return nil, err
+			}
 			if attempt == t.Config.MaxRetries {
 				return nil, err
 			}
