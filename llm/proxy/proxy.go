@@ -32,8 +32,9 @@ import (
 // "ollama", "vertex", "sagemaker") to the Options used to construct a
 // fresh client per request. Any TokenSource in the Options is wrapped
 // in a shared cache by New, so all requests to that provider reuse one
-// token until it nears expiry. A provider with no entry here is unreachable through the
-// proxy regardless of whether it is registered globally.
+// token until it nears expiry. A provider with no entry here is
+// unreachable through the proxy regardless of whether it is registered
+// globally.
 type Config struct {
 	DefaultProvider string
 	Providers       map[string]llm.Options

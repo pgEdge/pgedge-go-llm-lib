@@ -111,7 +111,7 @@ func (c *client) Decide(ctx context.Context, req llm.DecisionRequest) (*llm.Deci
 		return nil, ctx.Err()
 	}
 	if err != nil && status == 0 {
-		return nil, err
+		return nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, c.mapError(status, body)

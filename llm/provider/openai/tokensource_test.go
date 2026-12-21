@@ -217,3 +217,29 @@ func TestTokenSourceRedactedInError(t *testing.T) {
 		t.Errorf("error leaks the token: %q", err)
 	}
 }
+
+func TestDecideTokenSourceErrorIsAuthentication(t *testing.T) {
+	ts := newTokenServer(t)
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		return llm.Token{}, errors.New("metadata service unreachable")
+	})
+	c := newTokenClient(t, ts, src)
+
+	_, err := c.Decide(context.Background(), llm.DecisionRequest{
+		Input:     "x",
+		Questions: []llm.DecisionQuestion{{Name: "urgent", Kind: llm.DecisionYesNo, Instructions: "Is this urgent?"}},
+	})
+	if !errors.Is(err, llm.ErrAuthentication) {
+		t.Fatalf("err = %v, want ErrAuthentication", err)
+	}
+	var pe *llm.ProviderError
+	if !errors.As(err, &pe) || pe.Provider != "openai" {
+		t.Errorf("provider error = %+v, want Provider openai", pe)
+	}
+	if !strings.Contains(err.Error(), "credentials: metadata service unreachable") {
+		t.Errorf("err = %q, want credentials prefix and cause", err)
+	}
+	if n := ts.hits.Load(); n != 0 {
+		t.Errorf("server was hit %d times, want 0", n)
+	}
+}
