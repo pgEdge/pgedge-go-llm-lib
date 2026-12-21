@@ -29,8 +29,10 @@ import (
 //
 // Providers maps provider names (matching values registered with
 // llm.RegisterProvider — typically "anthropic", "openai", "gemini",
-// "ollama") to the Options used to construct a fresh client per
-// request. A provider with no entry here is unreachable through the
+// "ollama", "vertex", "sagemaker") to the Options used to construct a
+// fresh client per request. Any TokenSource in the Options is wrapped
+// in a shared cache by New, so all requests to that provider reuse one
+// token until it nears expiry. A provider with no entry here is unreachable through the
 // proxy regardless of whether it is registered globally.
 type Config struct {
 	DefaultProvider string
@@ -321,6 +323,11 @@ func (c Config) withDefaults() Config {
 func New(cfg Config) *Proxy {
 	providers := make(map[string]llm.Options, len(cfg.Providers))
 	for k, v := range cfg.Providers {
+		// Wrap each token source once, here, so that every client the
+		// proxy constructs per request shares one cache instead of
+		// fetching a token for each request. The copy keeps the
+		// caller's map untouched.
+		v.TokenSource = llm.CachingTokenSource(v.TokenSource)
 		providers[k] = v
 	}
 	cfg.Providers = providers

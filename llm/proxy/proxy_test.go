@@ -20,7 +20,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/proxy"
@@ -2390,5 +2392,44 @@ func TestTransformRejectionForwardsResolvedInfo(t *testing.T) {
 				t.Error("ErrorInfo.Err = nil, want non-nil")
 			}
 		})
+	}
+}
+
+func TestProxySharesTokenCache(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstream.Close()
+
+	var fetches atomic.Int32
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		fetches.Add(1)
+		return llm.Token{Value: "tok", Expiry: time.Now().Add(time.Hour)}, nil
+	})
+	providers := map[string]llm.Options{
+		"openai": {Model: "gpt-4o", BaseURL: upstream.URL, TokenSource: src},
+	}
+	p := proxy.New(proxy.Config{DefaultProvider: "openai", Providers: providers})
+	srv := httptest.NewServer(p.Handler())
+	defer srv.Close()
+
+	body, _ := json.Marshal(proxy.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}})
+	for i := 0; i < 2; i++ {
+		resp, err := http.Post(srv.URL+"/v1/chat", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %d: %v", i, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post %d: status = %d", i, resp.StatusCode)
+		}
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Errorf("token fetches = %d, want 1", n)
+	}
+	// The caller's map must not have been rewritten.
+	if _, ok := providers["openai"].TokenSource.(llm.TokenSourceFunc); !ok {
+		t.Errorf("caller's TokenSource was replaced: %T", providers["openai"].TokenSource)
 	}
 }

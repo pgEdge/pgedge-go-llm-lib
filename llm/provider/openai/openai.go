@@ -22,6 +22,7 @@ import (
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/redact"
+	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/tokenauth"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/toolresult"
 )
 
@@ -40,6 +41,7 @@ func init() {
 type client struct {
 	httpClient *http.Client
 	apiKey     string
+	lastToken  lastToken
 	model      string
 	baseURL    string
 	opts       llm.Options
@@ -68,6 +70,14 @@ func New(opts llm.Options) (llm.Client, error) {
 		}
 	}
 
+	if opts.TokenSource != nil && opts.APIKey != "" {
+		return nil, &llm.ProviderError{
+			Err:      llm.ErrInvalidRequest,
+			Provider: providerName,
+			Message:  "set either APIKey or TokenSource, not both",
+		}
+	}
+
 	retryCfg := httpclient.RetryConfig{
 		MaxRetries:     opts.Retry.MaxRetries,
 		InitialBackoff: opts.Retry.InitialBackoff,
@@ -87,13 +97,77 @@ func New(opts llm.Options) (llm.Client, error) {
 			})
 		}
 	}
-	return &client{
-		httpClient: httpclient.New(opts.HTTPClient, opts.CustomHeaders, retryCfg, opts.RequestTimeout, opts.MaxResponseBytes),
-		apiKey:     opts.APIKey,
-		model:      opts.Model,
-		baseURL:    baseURL,
-		opts:       opts,
-	}, nil
+	c := &client{
+		apiKey:  opts.APIKey,
+		model:   opts.Model,
+		baseURL: baseURL,
+		opts:    opts,
+	}
+	var clientOpts []httpclient.Option
+	if opts.TokenSource != nil {
+		// Wrap the source in the shared cache; the wrapper is
+		// idempotent, so a source already cached by the proxy is
+		// reused as it stands. The recording wrapper remembers the
+		// last token sent so that mapError can redact it.
+		src := &recordingSource{
+			TokenSource: llm.CachingTokenSource(opts.TokenSource),
+			last:        &c.lastToken,
+		}
+		clientOpts = append(clientOpts, httpclient.WithInnerTransport(tokenauth.Transport(src)))
+	}
+	c.httpClient = httpclient.New(opts.HTTPClient, opts.CustomHeaders, retryCfg, opts.RequestTimeout, opts.MaxResponseBytes, clientOpts...)
+	return c, nil
+}
+
+// recordingSource notes the value of each token it hands out, so that
+// error messages can be scrubbed of it. It forwards Invalidate to the
+// wrapped source so that a 401 still clears the cache.
+type recordingSource struct {
+	llm.TokenSource
+	last *lastToken
+}
+
+// lastToken holds the most recent bearer token sent upstream.
+type lastToken struct {
+	mu    sync.Mutex
+	value string
+}
+
+func (l *lastToken) set(v string) {
+	l.mu.Lock()
+	l.value = v
+	l.mu.Unlock()
+}
+
+func (l *lastToken) get() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.value
+}
+
+// Token implements llm.TokenSource.
+func (r *recordingSource) Token(ctx context.Context) (llm.Token, error) {
+	tok, err := r.TokenSource.Token(ctx)
+	if err == nil {
+		r.last.set(tok.Value)
+	}
+	return tok, err
+}
+
+// Invalidate forwards to the wrapped source when it supports it.
+func (r *recordingSource) Invalidate(stale string) {
+	if inv, ok := r.TokenSource.(interface{ Invalidate(string) }); ok {
+		inv.Invalidate(stale)
+	}
+}
+
+// sendErr converts a credential failure into an authentication error;
+// any other error is returned unchanged.
+func sendErr(err error) error {
+	if pe, ok := tokenauth.ProviderError(err, providerName); ok {
+		return pe
+	}
+	return err
 }
 
 func (c *client) Provider() string { return providerName }
@@ -129,7 +203,7 @@ func (c *client) headers() map[string]string {
 	h := map[string]string{
 		"Content-Type": "application/json",
 	}
-	if c.apiKey != "" {
+	if c.apiKey != "" && c.opts.TokenSource == nil {
 		h["Authorization"] = "Bearer " + c.apiKey
 	}
 	return h
@@ -286,7 +360,7 @@ func (c *client) chatCompletions(ctx context.Context, req llm.ChatRequest, extra
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/chat/completions", c.headers(), wire, &oaiResp)
 	if err != nil && status == 0 {
-		return nil, nil, err
+		return nil, nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, oaiReq.rejection(status, body), nil
@@ -717,7 +791,7 @@ func (c *client) chatStreamCompletions(ctx context.Context, req llm.ChatRequest,
 	resp, err := httpclient.DoSSERequest(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/chat/completions", c.headers(), wire)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sendErr(err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -866,7 +940,7 @@ func (c *client) Embed(ctx context.Context, text string) ([]float64, error) {
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/embeddings", c.headers(), reqBody, &resp)
 	if err != nil && status == 0 {
-		return nil, err
+		return nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, c.mapError(status, body)
@@ -903,7 +977,7 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/embeddings", c.headers(), reqBody, &resp)
 	if err != nil && status == 0 {
-		return nil, err
+		return nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, c.mapError(status, body)
@@ -1021,7 +1095,7 @@ func (c *client) ListModelsWithMetadata(ctx context.Context, opts ...llm.ListMod
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodGet,
 		c.baseURL+"/models", c.headers(), nil, &resp)
 	if err != nil && status == 0 {
-		return nil, err
+		return nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, c.mapError(status, body)
@@ -1125,7 +1199,7 @@ func (c *client) mapError(status int, body []byte) error {
 	var errResp openaiErrorResponse
 	_ = json.Unmarshal(body, &errResp) // best-effort; fall back to status-based message below
 
-	msg := redact.Message(errResp.Error.Message, c.apiKey)
+	msg := redact.Message(errResp.Error.Message, c.apiKey, c.lastToken.get())
 	if msg == "" {
 		msg = fmt.Sprintf("HTTP %d", status)
 	}

@@ -38,6 +38,13 @@ const DefaultModel = "jev-latest"
 // at package init time, so callers normally invoke
 // llm.NewClient("typesafe", opts).
 func New(opts llm.Options) (llm.Client, error) {
+	if opts.TokenSource != nil {
+		return nil, &llm.ProviderError{
+			Err:      llm.ErrInvalidRequest,
+			Provider: providerName,
+			Message:  providerName + " does not support TokenSource",
+		}
+	}
 	opts = opts.WithDefaults()
 
 	if opts.APIKey == "" {
