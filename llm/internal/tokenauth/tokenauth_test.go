@@ -63,7 +63,7 @@ func TestBearerTransportDoesNotMutateCallerRequest(t *testing.T) {
 	rt := Transport(src)(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	}))
-	req, _ := http.NewRequest(http.MethodGet, "http://example.invalid/", nil)
+	req, _ := http.NewRequest(http.MethodGet, "https://example.invalid/", nil)
 	if _, err := rt.RoundTrip(req); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestBearerTransportCancelledFetchIsContextError(t *testing.T) {
 		<-started
 		cancel()
 	}()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid/", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid/", nil)
 	_, err := client.Do(req)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)

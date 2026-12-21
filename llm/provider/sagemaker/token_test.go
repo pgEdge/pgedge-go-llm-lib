@@ -118,15 +118,15 @@ func TestBearerTokenSignsEmptyPayloadHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := u.Query()
-	got := q.Get("X-Amz-Signature")
-	q.Del("X-Amz-Signature")
+	params := u.Query()
+	got := params.Get("X-Amz-Signature")
+	params.Del("X-Amz-Signature")
 
 	const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	if want := manualSignature(q, emptySHA256); got != want {
+	if want := manualSignature(params, emptySHA256); got != want {
 		t.Errorf("signature %s, want %s (empty-body payload hash)", got, want)
 	}
-	if manualSignature(q, "UNSIGNED-PAYLOAD") == got {
+	if manualSignature(params, "UNSIGNED-PAYLOAD") == got {
 		t.Error("signature matches UNSIGNED-PAYLOAD; want the empty-body hash")
 	}
 }
@@ -193,5 +193,15 @@ func TestBearerTokenCredentialError(t *testing.T) {
 	_, err := newBearerToken(context.Background(), failingCreds{}, "us-west-2", fixedTime)
 	if err == nil || !strings.Contains(err.Error(), "aws credentials: no credentials found") {
 		t.Fatalf("err = %v, want one naming aws credentials", err)
+	}
+}
+
+func TestNewBearerTokenRequestError(t *testing.T) {
+	// A nil context is the one way to make http.NewRequestWithContext
+	// fail for the fixed token URL.
+	var nilCtx context.Context
+	_, err := newBearerToken(nilCtx, staticCreds(), "us-west-2", fixedTime)
+	if err == nil || !strings.Contains(err.Error(), "sagemaker bearer token: ") {
+		t.Fatalf("err = %v", err)
 	}
 }

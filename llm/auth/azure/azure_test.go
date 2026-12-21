@@ -61,3 +61,28 @@ func TestAzureTokenSourceErrorPrefixed(t *testing.T) {
 		t.Error("cause not wrapped")
 	}
 }
+
+func TestAzureNewTokenSourceDefaultCredential(t *testing.T) {
+	// Building the default credential chain reads only environment
+	// variables and local files; no token is requested, so neither
+	// the network nor the instance metadata service is contacted.
+	t.Setenv("AZURE_TENANT_ID", "00000000-0000-0000-0000-000000000000")
+	t.Setenv("AZURE_CLIENT_ID", "00000000-0000-0000-0000-000000000001")
+	t.Setenv("AZURE_CLIENT_SECRET", "test-secret-not-real")
+	ts, err := NewTokenSource(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts == nil {
+		t.Fatal("nil token source")
+	}
+}
+
+func TestAzureNewTokenSourceDefaultCredentialError(t *testing.T) {
+	// An unknown credential list makes the default chain fail to build.
+	t.Setenv("AZURE_TOKEN_CREDENTIALS", "no-such-credential")
+	_, err := NewTokenSource(nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "azure credentials: ") {
+		t.Fatalf("err = %v", err)
+	}
+}

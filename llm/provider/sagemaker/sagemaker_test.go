@@ -149,7 +149,8 @@ func TestSageMakerRegistered(t *testing.T) {
 	t.Fatal("sagemaker not registered")
 }
 
-func TestEmbedOpenAIFormat(t *testing.T) {
+func embedOpenAIOnce(t *testing.T) (llm.Client, recorded) {
+	t.Helper()
 	c, rec := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, `{"data":[{"index":1,"embedding":[2,2]},{"index":0,"embedding":[1,1]}],"usage":{"prompt_tokens":4,"total_tokens":4}}`)
 	}, "m", Extension{})
@@ -160,13 +161,24 @@ func TestEmbedOpenAIFormat(t *testing.T) {
 	if fmt.Sprint(vecs) != "[[1 1] [2 2]]" {
 		t.Errorf("vecs = %v, want ordered by index", vecs)
 	}
+	return c, rec.all()[0]
+}
+
+func TestEmbedOpenAIFormat(t *testing.T) {
+	c, r := embedOpenAIOnce(t)
 	if u := c.Usage(); u.PromptTokens != 4 || u.TotalTokens != 4 {
 		t.Errorf("usage = %+v", u)
 	}
-	r := rec.all()[0]
 	if r.Path != "/endpoints/ep/invocations" {
 		t.Errorf("path = %q", r.Path)
 	}
+	if string(r.Body) != `{"model":"m","input":["a","b"]}` {
+		t.Errorf("body = %s", r.Body)
+	}
+}
+
+func TestEmbedOpenAIFormatHeaders(t *testing.T) {
+	_, r := embedOpenAIOnce(t)
 	if a := r.Header.Get("Authorization"); !strings.HasPrefix(a, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/") ||
 		!strings.Contains(a, "/us-west-2/sagemaker/aws4_request") {
 		t.Errorf("Authorization = %q", a)
@@ -176,9 +188,6 @@ func TestEmbedOpenAIFormat(t *testing.T) {
 	}
 	if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Accept") != "application/json" {
 		t.Errorf("Content-Type %q, Accept %q", r.Header.Get("Content-Type"), r.Header.Get("Accept"))
-	}
-	if string(r.Body) != `{"model":"m","input":["a","b"]}` {
-		t.Errorf("body = %s", r.Body)
 	}
 	if r.Header.Get("X-Amzn-Sagemaker-Inference-Component") != "" {
 		t.Error("inference component header sent when unset")
@@ -652,7 +661,7 @@ func TestNewDefaultConfigRegionOverride(t *testing.T) {
 	}
 }
 
-func TestPingAndListModels(t *testing.T) {
+func TestPingMakesNoHTTPCall(t *testing.T) {
 	c, rec := newClient(t, chatOK, "m", Extension{Endpoint: "my-endpoint"})
 	if err := c.Ping(context.Background()); err != nil {
 		t.Fatal(err)
@@ -660,6 +669,10 @@ func TestPingAndListModels(t *testing.T) {
 	if n := len(rec.all()); n != 0 {
 		t.Errorf("Ping made %d HTTP requests", n)
 	}
+}
+
+func TestListModels(t *testing.T) {
+	c, rec := newClient(t, chatOK, "m", Extension{Endpoint: "my-endpoint"})
 	names, err := c.ListModels(context.Background())
 	if err != nil || fmt.Sprint(names) != "[my-endpoint]" {
 		t.Errorf("names = %v, err = %v", names, err)
@@ -762,5 +775,192 @@ func TestChatRefreshAfterUnauthorised(t *testing.T) {
 	}
 	if n := retrievals.Load(); n != 2 {
 		t.Errorf("credential retrievals = %d, want 2", n)
+	}
+}
+
+func TestStatusToErr(t *testing.T) {
+	cases := map[int]error{
+		http.StatusUnauthorized:        llm.ErrAuthentication,
+		http.StatusForbidden:           llm.ErrAuthentication,
+		http.StatusTooManyRequests:     llm.ErrRateLimit,
+		http.StatusBadRequest:          llm.ErrInvalidRequest,
+		http.StatusNotFound:            llm.ErrNotFound,
+		http.StatusInternalServerError: llm.ErrProviderError,
+		http.StatusBadGateway:          llm.ErrProviderError,
+	}
+	for status, want := range cases {
+		if got := statusToErr(status); !errors.Is(got, want) {
+			t.Errorf("statusToErr(%d) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestAccessorsAndResetUsage(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, `{"data":[{"index":0,"embedding":[1]}],"usage":{"prompt_tokens":3,"total_tokens":3}}`)
+	}, "m", Extension{})
+	if c.Provider() != "sagemaker" || c.Model() != "m" {
+		t.Errorf("Provider %q, Model %q", c.Provider(), c.Model())
+	}
+	if _, err := c.Embed(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if u := c.Usage(); u.TotalTokens != 3 {
+		t.Fatalf("usage = %+v, want 3 tokens", u)
+	}
+	c.ResetUsage()
+	if u := c.Usage(); u.TotalTokens != 0 {
+		t.Errorf("usage after reset = %+v", u)
+	}
+}
+
+func TestEmbedResponseProblems(t *testing.T) {
+	cases := map[string]struct {
+		ext  Extension
+		body string
+		want string
+	}{
+		"TEI not JSON":        {Extension{EmbeddingFormat: FormatTEI}, `nope`, "decode embeddings"},
+		"OpenAI not JSON":     {Extension{}, `nope`, "decode embeddings"},
+		"duplicate index":     {Extension{}, `{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`, "duplicate"},
+		"empty embedding":     {Extension{EmbeddingFormat: FormatTEI}, `[[]]`, "missing embedding at index 0"},
+		"error without text":  {Extension{}, ``, ""},
+		"error with Message":  {Extension{}, `{"Message":"upper"}`, ""},
+		"error without JSON":  {Extension{}, `<html>`, ""},
+		"error with message":  {Extension{}, `{"message":"lower"}`, ""},
+		"error JSON no field": {Extension{}, `{"other":1}`, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				if strings.HasPrefix(name, "error") {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}, "m", tc.ext)
+			_, err := c.Embed(context.Background(), "a")
+			if !errors.Is(err, llm.ErrProviderError) {
+				t.Fatalf("err = %v, want ErrProviderError", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestErrorMessageDetail(t *testing.T) {
+	cases := map[string]string{
+		`{"message":"lower"}`: "HTTP 500: lower",
+		`{"Message":"upper"}`: "HTTP 500: upper",
+		`<html>`:              "HTTP 500",
+		``:                    "HTTP 500",
+	}
+	for body, want := range cases {
+		if got := errorMessage(500, []byte(body)); got != want {
+			t.Errorf("errorMessage(%q) = %q, want %q", body, got, want)
+		}
+	}
+}
+
+func TestEmbedTransportError(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("response writer cannot be hijacked")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}, "m", Extension{})
+	_, err := c.Embed(context.Background(), "a")
+	if !errors.Is(err, llm.ErrProviderError) {
+		t.Fatalf("err = %v, want ErrProviderError", err)
+	}
+}
+
+func TestEmbedCustomEncoderInvalidJSON(t *testing.T) {
+	c, _ := newClient(t, chatOK, "m", Extension{
+		EncodeEmbeddings: func(string, []string) ([]byte, error) { return []byte(`{`), nil },
+		DecodeEmbeddings: func([]byte) ([][]float64, llm.TokenUsage, error) { return nil, llm.TokenUsage{}, nil },
+	})
+	if _, err := c.Embed(context.Background(), "a"); !errors.Is(err, llm.ErrInvalidRequest) {
+		t.Errorf("err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestNewRejectsBadBaseURL(t *testing.T) {
+	_, err := New(llm.Options{
+		BaseURL:    "ftp://example.invalid",
+		Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "us-west-2", Credentials: staticCreds()}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "base URL") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestNewInferenceComponentChatPath(t *testing.T) {
+	c, rec := newClient(t, chatOK, "m", Extension{InferenceComponent: "ic 1"})
+	if _, err := c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rec.all()[0].Path, "/endpoints/ep/inference-components/ic 1/openai/v1/chat/completions"; got != want {
+		t.Errorf("path = %q, want %q", got, want)
+	}
+}
+
+func TestOnRetryHookIsCalled(t *testing.T) {
+	var attempts atomic.Int32
+	srv, _ := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, `{"data":[{"index":0,"embedding":[1]}]}`)
+	})
+	var retries atomic.Int32
+	c, err := New(llm.Options{
+		BaseURL: srv.URL,
+		Retry:   llm.RetryConfig{MaxRetries: 2, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+		OnRetry: func(llm.RetryEvent) { retries.Add(1) },
+		Extensions: []llm.ProviderExtension{Extension{
+			Endpoint: "ep", Region: "us-west-2", Credentials: staticCreds(),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Embed(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if retries.Load() != 1 {
+		t.Errorf("OnRetry called %d times, want 1", retries.Load())
+	}
+}
+
+func TestFindExtension(t *testing.T) {
+	var nilPtr *Extension
+	if findExtension(nil) != nil {
+		t.Error("found an extension in nothing")
+	}
+	if findExtension([]llm.ProviderExtension{openai.Extension{}, nilPtr}) != nil {
+		t.Error("found an extension among a foreign one and a nil pointer")
+	}
+	if e := findExtension([]llm.ProviderExtension{&Extension{Endpoint: "p"}}); e == nil || e.Endpoint != "p" {
+		t.Errorf("pointer extension: %+v", e)
+	}
+	if e := findExtension([]llm.ProviderExtension{Extension{Endpoint: "v"}}); e == nil || e.Endpoint != "v" {
+		t.Errorf("value extension: %+v", e)
+	}
+}
+
+func TestHasOpenAIExtension(t *testing.T) {
+	if hasOpenAIExtension([]llm.ProviderExtension{Extension{}}) {
+		t.Error("reported an openai extension that is absent")
+	}
+	if !hasOpenAIExtension([]llm.ProviderExtension{Extension{}, openai.Extension{}}) {
+		t.Error("missed the openai extension")
 	}
 }

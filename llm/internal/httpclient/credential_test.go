@@ -33,7 +33,7 @@ func TestRetryDoesNotRetryCredentialError(t *testing.T) {
 		}),
 		Config: cfg,
 	}
-	req, _ := http.NewRequest(http.MethodGet, "http://example.invalid/", nil)
+	req, _ := http.NewRequest(http.MethodGet, "https://example.invalid/", nil)
 	_, err := rt.RoundTrip(req)
 
 	var ce *CredentialError

@@ -191,7 +191,8 @@ func TestUsageIncludesChat(t *testing.T) {
 	}
 }
 
-func TestEmbedRequestShape(t *testing.T) {
+func embedHelloOnce(t *testing.T) recorded {
+	t.Helper()
 	c, rec := newClient(t, predictHandler, "text-embedding-005", vertex.Extension{})
 	if _, err := c.Embed(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
@@ -200,15 +201,22 @@ func TestEmbedRequestShape(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("want 1 request, got %d", len(reqs))
 	}
-	r := reqs[0]
+	return reqs[0]
+}
+
+func TestEmbedRequestRoute(t *testing.T) {
+	r := embedHelloOnce(t)
 	if want := "/v1/projects/p/locations/us-central1/publishers/google/models/text-embedding-005:predict"; r.Path != want {
 		t.Errorf("path = %q, want %q", r.Path, want)
 	}
 	if r.Auth != "Bearer "+fakeToken {
 		t.Errorf("Authorization = %q", r.Auth)
 	}
+}
+
+func TestEmbedRequestShape(t *testing.T) {
 	var body map[string]any
-	if err := json.Unmarshal(r.Body, &body); err != nil {
+	if err := json.Unmarshal(embedHelloOnce(t).Body, &body); err != nil {
 		t.Fatal(err)
 	}
 	inst := body["instances"].([]any)[0].(map[string]any)
@@ -268,13 +276,15 @@ func TestEmbedBatchSplitsAndOrders(t *testing.T) {
 	if u := c.Usage(); u.PromptTokens != 21 {
 		t.Errorf("usage prompt tokens = %d, want 21", u.PromptTokens)
 	}
+}
 
-	c2, rec2 := newClient(t, predictHandler, "gemini-embedding-001", vertex.Extension{})
-	if _, err := c2.EmbedBatch(context.Background(), texts[:3]); err != nil {
+func TestEmbedBatchOneTextPerRequestForGeminiEmbedding001(t *testing.T) {
+	c, rec := newClient(t, predictHandler, "gemini-embedding-001", vertex.Extension{})
+	if _, err := c.EmbedBatch(context.Background(), []string{"a", "bb", "ccc"}); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(rec2.all()); n != 3 {
-		t.Fatalf("gemini-embedding-001: want 3 requests, got %d", n)
+	if n := len(rec.all()); n != 3 {
+		t.Fatalf("want 3 requests, got %d", n)
 	}
 }
 
@@ -517,6 +527,14 @@ func TestListModelsEmbeddingCatalogue(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("names = %v, want %v", names, want)
 	}
+	infos, err := c.ListModelsWithMetadata(context.Background(), llm.WithCapabilities(llm.ModelCapabilityChat))
+	if err != nil || len(infos) != 0 {
+		t.Fatalf("chat filter: infos = %v, err = %v", infos, err)
+	}
+}
+
+func TestListModelsMetadata(t *testing.T) {
+	c, _ := newClient(t, predictHandler, "", vertex.Extension{})
 	infos, err := c.ListModelsWithMetadata(context.Background(), llm.WithCapabilities(llm.ModelCapabilityEmbeddings))
 	if err != nil || len(infos) != 4 {
 		t.Fatalf("infos = %v, err = %v", infos, err)
@@ -533,10 +551,6 @@ func TestListModelsEmbeddingCatalogue(t *testing.T) {
 			t.Errorf("%s: dimensions %d, context window %d; want %d, %d",
 				info.ID, info.Dimensions, info.ContextWindow, w[0], w[1])
 		}
-	}
-	infos, err = c.ListModelsWithMetadata(context.Background(), llm.WithCapabilities(llm.ModelCapabilityChat))
-	if err != nil || len(infos) != 0 {
-		t.Fatalf("chat filter: infos = %v, err = %v", infos, err)
 	}
 }
 

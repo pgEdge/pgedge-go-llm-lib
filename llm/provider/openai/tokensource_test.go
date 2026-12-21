@@ -203,7 +203,7 @@ func TestTokenSourceRefreshAcrossExpiry(t *testing.T) {
 }
 
 func TestTokenSourceRedactedInError(t *testing.T) {
-	const tok = "ya29.T3stT0kenNotReal0000000000000000000000000000AbCd"
+	const tok = "test-access-token-not-real-0000000000000000AbCd"
 	ts := newTokenServer(t)
 	ts.status = http.StatusUnauthorized
 	ts.errBody = `{"error":{"message":"Invalid token ` + tok + ` supplied"}}`

@@ -11,6 +11,7 @@ package vertex
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"sync/atomic"
 
@@ -43,6 +44,43 @@ func invalid(msg string) error {
 // llm.RegisterProvider at package init time, so callers normally use
 // llm.NewClient("vertex", opts).
 func New(opts llm.Options) (llm.Client, error) {
+	ext, err := validateOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	opts = opts.WithDefaults()
+
+	host, err := resolveHost(opts, ext)
+	if err != nil {
+		return nil, err
+	}
+	src, err := tokenSource(opts)
+	if err != nil {
+		return nil, err
+	}
+	// One caching wrapper is shared by the embed path and the inner
+	// openai client, so both reuse the same token.
+	shared := llm.CachingTokenSource(src)
+
+	projectPath := "/v1/projects/" + url.PathEscape(ext.Project) + "/locations/" + url.PathEscape(ext.Location)
+	chat, err := newChat(opts, shared, host+projectPath+"/endpoints/openapi")
+	if err != nil {
+		return nil, err
+	}
+
+	c := &client{
+		opts:     opts,
+		ext:      *ext,
+		src:      shared,
+		chat:     chat,
+		embedURL: host + projectPath + "/publishers/google/models/",
+	}
+	c.httpClient = newHTTPClient(opts, tokenauth.Transport(&recordingSource{TokenSource: shared, last: &c.lastToken}))
+	return c, nil
+}
+
+// validateOptions checks opts and returns the vertex.Extension in it.
+func validateOptions(opts llm.Options) (*Extension, error) {
 	ext := findExtension(opts.Extensions)
 	if ext == nil || ext.Project == "" || ext.Location == "" {
 		return nil, invalid("vertex.Extension with Project and Location is required in Options.Extensions")
@@ -50,39 +88,41 @@ func New(opts llm.Options) (llm.Client, error) {
 	if opts.APIKey != "" || opts.APIKeyFile != "" {
 		return nil, invalid("Vertex AI takes OAuth tokens only; Options.APIKey and Options.APIKeyFile are not supported")
 	}
-	opts = opts.WithDefaults()
+	return ext, nil
+}
 
-	host := hostForLocation(ext.Location)
-	if opts.BaseURL != "" {
-		var err error
-		host, err = httpclient.ValidateBaseURL(opts.BaseURL, providerName)
-		if err != nil {
-			return nil, err
+// resolveHost returns the API host: Options.BaseURL when set, and
+// otherwise the host for the extension's location.
+func resolveHost(opts llm.Options, ext *Extension) (string, error) {
+	if opts.BaseURL == "" {
+		return hostForLocation(ext.Location), nil
+	}
+	return httpclient.ValidateBaseURL(opts.BaseURL, providerName)
+}
+
+// tokenSource returns opts.TokenSource, or Application Default
+// Credentials when it is nil.
+func tokenSource(opts llm.Options) (llm.TokenSource, error) {
+	if opts.TokenSource != nil {
+		return opts.TokenSource, nil
+	}
+	src, err := google.NewTokenSource(context.Background())
+	if err != nil {
+		return nil, &llm.ProviderError{
+			Err:      llm.ErrAuthentication,
+			Provider: providerName,
+			Message:  "credentials: " + err.Error(),
 		}
 	}
+	return src, nil
+}
 
-	src := opts.TokenSource
-	if src == nil {
-		var err error
-		src, err = google.NewTokenSource(context.Background())
-		if err != nil {
-			return nil, &llm.ProviderError{
-				Err:      llm.ErrAuthentication,
-				Provider: providerName,
-				Message:  "credentials: " + err.Error(),
-			}
-		}
-	}
-	// One caching wrapper is shared by the embed path and the inner
-	// openai client, so both reuse the same token.
-	shared := llm.CachingTokenSource(src)
-
-	projectPath := "/v1/projects/" + url.PathEscape(ext.Project) + "/locations/" + url.PathEscape(ext.Location)
-
+// newChat builds the inner openai client that serves chat.
+func newChat(opts llm.Options, src llm.TokenSource, baseURL string) (llm.Client, error) {
 	inner := opts
-	inner.BaseURL = host + projectPath + "/endpoints/openapi"
+	inner.BaseURL = baseURL
 	inner.APIKey = ""
-	inner.TokenSource = shared
+	inner.TokenSource = src
 	// Vertex serves chat/completions only, so openai must never
 	// reroute to /v1/responses. A caller's own openai.Extension wins.
 	inner.Extensions = append([]llm.ProviderExtension(nil), opts.Extensions...)
@@ -93,14 +133,12 @@ func New(opts llm.Options) (llm.Client, error) {
 	if err != nil {
 		return nil, rewriteError(err)
 	}
+	return chat, nil
+}
 
-	c := &client{
-		opts:     opts,
-		ext:      *ext,
-		src:      shared,
-		chat:     chat,
-		embedURL: host + projectPath + "/publishers/google/models/",
-	}
+// newHTTPClient builds the client for embedding requests, with inner
+// as the transport that adds the bearer token.
+func newHTTPClient(opts llm.Options, inner func(http.RoundTripper) http.RoundTripper) *http.Client {
 	retryCfg := httpclient.RetryConfig{
 		MaxRetries:        opts.Retry.MaxRetries,
 		InitialBackoff:    opts.Retry.InitialBackoff,
@@ -114,9 +152,8 @@ func New(opts llm.Options) (llm.Client, error) {
 			hook(llm.RetryEvent{Attempt: e.Attempt, StatusCode: e.StatusCode, Err: e.Err, Wait: e.Wait})
 		}
 	}
-	c.httpClient = httpclient.New(opts.HTTPClient, opts.CustomHeaders, retryCfg, opts.RequestTimeout, opts.MaxResponseBytes,
-		httpclient.WithInnerTransport(tokenauth.Transport(&recordingSource{TokenSource: shared, last: &c.lastToken})))
-	return c, nil
+	return httpclient.New(opts.HTTPClient, opts.CustomHeaders, retryCfg, opts.RequestTimeout, opts.MaxResponseBytes,
+		httpclient.WithInnerTransport(inner))
 }
 
 func hasOpenAIExtension(exts []llm.ProviderExtension) bool {

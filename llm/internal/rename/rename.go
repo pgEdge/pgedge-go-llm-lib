@@ -47,37 +47,69 @@ func Stream(ctx context.Context, s *llm.Stream, provider string) *llm.Stream {
 	go func() {
 		defer close(chunks)
 		defer close(errs)
-		in, inErr := s.Chunks, s.Err
-		var pending error
-		for in != nil || inErr != nil {
-			select {
-			case ch, ok := <-in:
-				if !ok {
-					in = nil
-					continue
-				}
-				select {
-				case chunks <- ch:
-				case <-ctx.Done():
-					errs <- ctx.Err()
-					go drain(in, inErr)
-					return
-				}
-			case e, ok := <-inErr:
-				if !ok {
-					inErr = nil
-					continue
-				}
-				if e != nil && pending == nil { // the first error is enough
-					pending = Error(e, provider)
-				}
-			}
+		f := &forwarder{ctx: ctx, chunks: chunks, provider: provider, in: s.Chunks, inErr: s.Err}
+		if !f.run() {
+			errs <- ctx.Err()
+			go drain(f.in, f.inErr)
+			return
 		}
-		if pending != nil {
-			errs <- pending
+		if f.pending != nil {
+			errs <- f.pending
 		}
 	}()
 	return &llm.Stream{Chunks: chunks, Err: errs}
+}
+
+// forwarder holds the state of one Stream forwarding goroutine.
+type forwarder struct {
+	ctx      context.Context
+	chunks   chan<- llm.StreamChunk
+	provider string
+	in       <-chan llm.StreamChunk // nil once closed
+	inErr    <-chan error           // nil once closed
+	pending  error                  // the first error seen, held back
+}
+
+// run forwards until both inputs are closed, and reports false if ctx
+// was cancelled whilst a chunk was waiting to be delivered.
+func (f *forwarder) run() bool {
+	for f.in != nil || f.inErr != nil {
+		if !f.step() {
+			return false
+		}
+	}
+	return true
+}
+
+// step handles one chunk or error from the input, and reports false if
+// ctx was cancelled whilst delivering a chunk.
+func (f *forwarder) step() bool {
+	select {
+	case ch, ok := <-f.in:
+		if !ok {
+			f.in = nil
+			return true
+		}
+		return f.deliver(ch)
+	case e, ok := <-f.inErr:
+		switch {
+		case !ok:
+			f.inErr = nil
+		case e != nil && f.pending == nil: // the first error is enough
+			f.pending = Error(e, f.provider)
+		}
+		return true
+	}
+}
+
+// deliver sends ch downstream, and reports false if ctx ended first.
+func (f *forwarder) deliver(ch llm.StreamChunk) bool {
+	select {
+	case f.chunks <- ch:
+		return true
+	case <-f.ctx.Done():
+		return false
+	}
 }
 
 // drain discards whatever remains of a stream until its producer closes

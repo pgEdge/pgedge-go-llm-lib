@@ -197,16 +197,7 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 }
 
 func (c *client) predict(ctx context.Context, model string, texts []string) ([][]float64, int, error) {
-	req := predictRequest{Instances: make([]predictInstance, len(texts))}
-	for i, t := range texts {
-		req.Instances[i] = predictInstance{Content: t, TaskType: c.ext.TaskType}
-	}
-	if c.ext.AutoTruncate != nil || c.ext.OutputDimensionality != 0 {
-		req.Parameters = &predictParameters{
-			AutoTruncate:         c.ext.AutoTruncate,
-			OutputDimensionality: c.ext.OutputDimensionality,
-		}
-	}
+	req := c.predictRequest(texts)
 	var resp predictResponse
 	headers := map[string]string{"Content-Type": "application/json"}
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
@@ -230,14 +221,35 @@ func (c *client) predict(ctx context.Context, model string, texts []string) ([][
 			StatusCode: status,
 		}
 	}
-	if len(resp.Predictions) != len(texts) {
+	return embeddingsFrom(resp, len(texts))
+}
+
+// predictRequest builds the request body for texts.
+func (c *client) predictRequest(texts []string) predictRequest {
+	req := predictRequest{Instances: make([]predictInstance, len(texts))}
+	for i, t := range texts {
+		req.Instances[i] = predictInstance{Content: t, TaskType: c.ext.TaskType}
+	}
+	if c.ext.AutoTruncate != nil || c.ext.OutputDimensionality != 0 {
+		req.Parameters = &predictParameters{
+			AutoTruncate:         c.ext.AutoTruncate,
+			OutputDimensionality: c.ext.OutputDimensionality,
+		}
+	}
+	return req
+}
+
+// embeddingsFrom checks that resp holds want non-empty embeddings, and
+// returns them with the tokens they used.
+func embeddingsFrom(resp predictResponse, want int) ([][]float64, int, error) {
+	if len(resp.Predictions) != want {
 		return nil, 0, &llm.ProviderError{
 			Err:      llm.ErrProviderError,
 			Provider: providerName,
-			Message:  fmt.Sprintf("expected %d predictions, got %d", len(texts), len(resp.Predictions)),
+			Message:  fmt.Sprintf("expected %d predictions, got %d", want, len(resp.Predictions)),
 		}
 	}
-	vecs := make([][]float64, len(texts))
+	vecs := make([][]float64, want)
 	tokens := 0
 	for i, p := range resp.Predictions {
 		if len(p.Embeddings.Values) == 0 {

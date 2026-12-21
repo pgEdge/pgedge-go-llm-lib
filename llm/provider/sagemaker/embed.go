@@ -55,6 +55,28 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 	if err != nil {
 		return nil, err
 	}
+	resp, err := c.invoke(ctx, body)
+	if err != nil {
+		return nil, err
+	}
+	vecs, usage, err := c.decode(resp)
+	if err != nil {
+		return nil, &llm.ProviderError{
+			Err:      llm.ErrProviderError,
+			Provider: providerName,
+			Message:  "decode embeddings: " + err.Error(),
+		}
+	}
+	if err := checkEmbeddings(vecs, len(texts)); err != nil {
+		return nil, err
+	}
+	c.addUsage(usage)
+	return vecs, nil
+}
+
+// invoke posts body to the endpoint and returns the body of a 2xx
+// response.
+func (c *client) invoke(ctx context.Context, body json.RawMessage) ([]byte, error) {
 	headers := map[string]string{"Accept": "application/json"}
 	if c.ext.InferenceComponent != "" {
 		headers["X-Amzn-SageMaker-Inference-Component"] = c.ext.InferenceComponent
@@ -79,32 +101,28 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 			StatusCode: status,
 		}
 	}
-	vecs, usage, err := c.decode(resp)
-	if err != nil {
-		return nil, &llm.ProviderError{
+	return resp, nil
+}
+
+// checkEmbeddings checks that vecs holds want non-empty embeddings.
+func checkEmbeddings(vecs [][]float64, want int) error {
+	if len(vecs) != want {
+		return &llm.ProviderError{
 			Err:      llm.ErrProviderError,
 			Provider: providerName,
-			Message:  "decode embeddings: " + err.Error(),
-		}
-	}
-	if len(vecs) != len(texts) {
-		return nil, &llm.ProviderError{
-			Err:      llm.ErrProviderError,
-			Provider: providerName,
-			Message:  fmt.Sprintf("expected %d embeddings, got %d", len(texts), len(vecs)),
+			Message:  fmt.Sprintf("expected %d embeddings, got %d", want, len(vecs)),
 		}
 	}
 	for i, v := range vecs {
 		if len(v) == 0 {
-			return nil, &llm.ProviderError{
+			return &llm.ProviderError{
 				Err:      llm.ErrProviderError,
 				Provider: providerName,
 				Message:  fmt.Sprintf("missing embedding at index %d", i),
 			}
 		}
 	}
-	c.addUsage(usage)
-	return vecs, nil
+	return nil
 }
 
 // encode builds the request body as JSON, from the custom encoder when
@@ -144,6 +162,11 @@ func (c *client) decode(body []byte) ([][]float64, llm.TokenUsage, error) {
 		}
 		return vecs, llm.TokenUsage{}, nil
 	}
+	return decodeOpenAI(body)
+}
+
+// decodeOpenAI parses an OpenAI-format embeddings response.
+func decodeOpenAI(body []byte) ([][]float64, llm.TokenUsage, error) {
 	var r openAIEmbedResponse
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, llm.TokenUsage{}, err

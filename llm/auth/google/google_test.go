@@ -12,6 +12,7 @@ package google
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,5 +53,23 @@ func TestGoogleNewTokenSourceNoCredentials(t *testing.T) {
 	_, err := NewTokenSource(context.Background())
 	if err == nil || !strings.HasPrefix(err.Error(), "google cloud credentials: ") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGoogleNewTokenSourceFindsCredentials(t *testing.T) {
+	// An authorized-user file is parsed without any network access, and
+	// no token is requested.
+	file := filepath.Join(t.TempDir(), "adc.json")
+	const creds = `{"type":"authorized_user","client_id":"test-client-id.example.invalid","client_secret":"test-secret-not-real","refresh_token":"test-refresh-token-not-real"}`
+	if err := os.WriteFile(file, []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+	ts, err := NewTokenSource(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts == nil {
+		t.Fatal("nil token source")
 	}
 }
