@@ -61,6 +61,11 @@ type cachingTokenSource struct {
 	mu     sync.Mutex
 	cached Token
 	valid  bool
+
+	// gen counts calls to Invalidate. A fetch notes it before asking
+	// the source and does not cache its result if it has changed since,
+	// as the source may have handed out the token just rejected.
+	gen uint64
 }
 
 // CachingTokenSource wraps src so that its token is reused until five
@@ -137,13 +142,18 @@ func (c *cachingTokenSource) Token(ctx context.Context) (Token, error) {
 // receive it.
 func (c *cachingTokenSource) fetch(ctx context.Context, done chan<- fetchResult) {
 	defer func() { <-c.sem }()
+	c.mu.Lock()
+	gen := c.gen
+	c.mu.Unlock()
+
 	tok, err := c.src.Token(ctx)
 
 	c.mu.Lock()
-	if err != nil {
+	switch {
+	case err != nil:
 		c.cached, c.valid = Token{}, false
 		tok = Token{}
-	} else {
+	case c.gen == gen:
 		c.cached, c.valid = tok, true
 	}
 	c.mu.Unlock()
@@ -162,16 +172,21 @@ func (c *cachingTokenSource) fresh() (Token, bool) {
 	return Token{}, false
 }
 
-// Invalidate discards the cached token if its Value equals stale, so a
-// token that has been replaced in the meantime is left alone. It then
-// passes stale to the source's own Invalidate method, if it has one.
+// Invalidate passes stale to the source's own Invalidate method, if it
+// has one, and then discards the cached token if its Value equals
+// stale, so a token that has been replaced in the meantime is left
+// alone. The source is told first so that no fetch started after the
+// cache is cleared can get the rejected token from it, and a fetch
+// already under way when Invalidate is called returns its token to its
+// caller but does not cache it.
 func (c *cachingTokenSource) Invalidate(stale string) {
-	c.mu.Lock()
-	if c.valid && c.cached.Value == stale {
-		c.cached, c.valid = Token{}, false
-	}
-	c.mu.Unlock()
 	if inv, ok := c.src.(interface{ Invalidate(string) }); ok {
 		inv.Invalidate(stale)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.valid && c.cached.Value == stale {
+		c.cached, c.valid = Token{}, false
 	}
 }

@@ -318,3 +318,37 @@ func TestCachingTokenSourceInvalidateReachesSource(t *testing.T) {
 		t.Errorf("source Invalidate calls = %q, want [\"inner\"]", inner.stale)
 	}
 }
+
+// TestCachingTokenSourceInvalidateDuringFetch checks that a fetch under
+// way when Invalidate is called does not cache its token, which the
+// source may have handed out before it learnt the token was rejected.
+func TestCachingTokenSourceInvalidateDuringFetch(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	src := CachingTokenSource(TokenSourceFunc(func(context.Context) (Token, error) {
+		if calls.Add(1) == 1 {
+			started <- struct{}{}
+			<-release
+			return Token{Value: "rejected"}, nil
+		}
+		return Token{Value: "new"}, nil
+	}))
+
+	first := make(chan Token, 1)
+	go func() {
+		tok, _ := src.Token(context.Background())
+		first <- tok
+	}()
+	<-started
+	src.(interface{ Invalidate(string) }).Invalidate("rejected")
+	close(release)
+	if tok := <-first; tok.Value != "rejected" {
+		t.Fatalf("in-flight fetch returned %q, want %q", tok.Value, "rejected")
+	}
+
+	tok, err := src.Token(context.Background())
+	if err != nil || tok.Value != "new" {
+		t.Errorf("Token after Invalidate = %q, %v; want %q from a new fetch", tok.Value, err, "new")
+	}
+}
