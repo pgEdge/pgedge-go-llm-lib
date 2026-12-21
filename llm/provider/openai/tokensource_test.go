@@ -294,18 +294,20 @@ func TestTokenSourceEarlierTokenRedactedInError(t *testing.T) {
 		tok1 = "test-access-token-not-real-1111111111111111AbCd"
 		tok2 = "test-access-token-not-real-2222222222222222AbCd"
 	)
-	arrived, release := make(chan struct{}), make(chan struct{})
+	arrived, unblock := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if tok == tok1 {
 			close(arrived)
-			<-release
+			<-unblock
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"Invalid token ` + tok + ` supplied"}}`))
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(release) // runs before srv.Close, which waits for the handler
 
 	// The first token expires inside the refresh margin, so the second
 	// request fetches tok2 whilst the first is still in flight.
@@ -327,7 +329,7 @@ func TestTokenSourceEarlierTokenRedactedInError(t *testing.T) {
 	if _, err := c.ListModels(context.Background()); err == nil || strings.Contains(err.Error(), tok2) {
 		t.Fatalf("second request error = %v", err)
 	}
-	close(release)
+	release()
 	err := <-errc
 	if err == nil {
 		t.Fatal("first request succeeded, want an error")
