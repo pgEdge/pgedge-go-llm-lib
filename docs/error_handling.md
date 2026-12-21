@@ -134,7 +134,9 @@ credential, the request fails with a `ProviderError` that wraps
 only repeat the failed lookup, and `OnRetry` is not called. Check for it with
 `errors.Is(err, llm.ErrAuthentication)`. If the request's context is cancelled
 or its deadline passes whilst the credential is being fetched, the request
-fails with the context's error instead, as any other interrupted request does.
+fails with the context's error instead, as any other interrupted request does;
+a fetch cut short by `PerAttemptTimeout` counts as a timed-out attempt, so it
+is retried and `OnRetry` is called.
 The message starts with the provider and `credentials:`, and the auth helper
 adds the cloud:
 

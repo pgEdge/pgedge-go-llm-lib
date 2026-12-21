@@ -81,7 +81,10 @@ func Stream(ctx context.Context, s *llm.Stream, provider string) *llm.Stream {
 }
 
 // drain discards whatever remains of a stream until its producer closes
-// it. in must not be nil; inErr may be, once it has been closed.
+// it. in must not be nil; inErr may be, once it has been closed. It reads
+// in to the end before inErr, so it relies on the producer never blocking
+// on an error send before closing in: openai's streams buffer their single
+// error, which holds.
 func drain(in <-chan llm.StreamChunk, inErr <-chan error) {
 	for range in {
 	}
