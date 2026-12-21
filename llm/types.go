@@ -530,8 +530,11 @@ type RetryConfig struct {
 // (per-request): the Options form is used by methods that take plain
 // arguments (Embed, EmbedBatch) rather than a request struct.
 type Options struct {
-	APIKey        string
-	APIKeyFile    string // optional: path to a file containing the API key; used only when APIKey is empty
+	APIKey     string
+	APIKeyFile string // optional: path to a file containing the API key; used only when APIKey is empty
+	// TokenSource supplies bearer tokens in place of APIKey, for
+	// providers that support it; others reject it.
+	TokenSource   TokenSource
 	Model         string
 	BaseURL       string
 	CustomHeaders map[string]string
