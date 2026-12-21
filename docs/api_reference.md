@@ -104,6 +104,7 @@ override them per-request.
 ```go
 type Options struct {
     APIKey        string
+    TokenSource   TokenSource
     Model         string
     BaseURL       string
     CustomHeaders map[string]string
@@ -124,6 +125,7 @@ type Options struct {
 | Field            | Default     | Description |
 |------------------|-------------|-------------|
 | `APIKey`         | —           | Provider API key. |
+| `TokenSource`    | none        | Supplies bearer tokens in place of `APIKey`, for credentials that expire; see [TokenSource](#tokensource). Only `openai` and `vertex` accept it. |
 | `Model`          | —           | Model name or ID. |
 | `BaseURL`        | per-provider| Override the API endpoint. Validated at construction. |
 | `CustomHeaders`  | —           | Headers injected into every request. |
@@ -147,6 +149,55 @@ Helper constructors: `llm.Int(n int) *int` and
 `llm.Float(f float64) *float64`.
 
 ---
+
+## TokenSource
+
+The `TokenSource` interface supplies bearer tokens for providers whose
+credentials expire. Set it in `Options.TokenSource` in place of `APIKey`:
+
+```go
+type Token struct {
+    Value  string
+    Expiry time.Time // zero: no known expiry
+}
+
+type TokenSource interface {
+    Token(ctx context.Context) (Token, error)
+}
+
+type TokenSourceFunc func(ctx context.Context) (Token, error)
+
+func CachingTokenSource(src TokenSource) TokenSource
+```
+
+`TokenSourceFunc` adapts a function to the interface.
+`CachingTokenSource` returns a source that reuses a token until five minutes
+before its `Expiry`, and indefinitely when `Expiry` is zero, until a request
+made with that token receives HTTP 401. Concurrent callers share one fetch,
+and a failed fetch is returned and not cached. A nil argument returns nil, and
+a source that is already caching is returned unchanged, so wrapping twice is
+harmless.
+
+The `openai` and `vertex` providers fetch a token for every request attempt
+and send it as `Authorization: Bearer`; they wrap the source in
+`CachingTokenSource` themselves. The `anthropic`, `gemini`, `ollama`,
+`typesafe`, `voyage` and `sagemaker` providers return `ErrInvalidRequest` with
+the message `"<provider> does not support TokenSource"`. The `openai` provider
+also returns `ErrInvalidRequest` when both `APIKey` and `TokenSource` are set,
+and `vertex` when `APIKey` or `APIKeyFile` is set.
+
+The `llm/auth/azure` and `llm/auth/google` packages provide ready-made token
+sources:
+
+- `azure.NewTokenSource(cred)` takes an `azcore.TokenCredential`, or nil for
+  `azidentity.NewDefaultAzureCredential`, and requests the
+  `https://cognitiveservices.azure.com/.default` scope.
+- `google.NewTokenSource(ctx)` uses Application Default Credentials with the
+  `https://www.googleapis.com/auth/cloud-platform` scope.
+- `google.FromOAuth2(ts)` adapts an existing `oauth2.TokenSource`.
+
+A source that fails makes the request fail with `ErrAuthentication`, without
+retrying; see [Error Handling](error_handling.md#credential-errors).
 
 ## RetryConfig
 

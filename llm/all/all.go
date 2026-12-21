@@ -7,7 +7,11 @@
 //
 //-------------------------------------------------------------------------
 
-// Package all registers all built-in LLM providers.
+// Package all registers all eight built-in LLM providers (Anthropic, Gemini,
+// Ollama, OpenAI, SageMaker, TypeSafe, Vertex AI and Voyage). Importing it
+// links the Google and AWS SDKs used by vertex and sagemaker; import the
+// provider packages individually to avoid that.
+//
 // Import this package to make all providers available via llm.NewClient:
 //
 //	import (

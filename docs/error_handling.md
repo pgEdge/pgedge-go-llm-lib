@@ -126,6 +126,26 @@ cannot protect a credential that your own code places
 somewhere else. Continue to keep keys out of log lines,
 request bodies, and base URLs.
 
+## Credential Errors
+
+When a `TokenSource`, or the AWS credentials behind SageMaker, cannot supply a
+credential, the request fails with a `ProviderError` that wraps
+`ErrAuthentication`. The provider does not retry it, because retrying would
+only repeat the failed lookup, and `OnRetry` is not called. Check for it with
+`errors.Is(err, llm.ErrAuthentication)`. The message starts with the provider
+and `credentials:`, and the auth helper adds the cloud:
+
+- `openai: credentials: azure credentials: ...` for Azure through the
+  `openai` provider.
+- `vertex: credentials: google cloud credentials: ...` for Vertex AI.
+- `sagemaker: credentials: aws credentials: ...` for SageMaker.
+- `openai: credentials: ...` for your own `TokenSourceFunc`, where the text
+  after `credentials:` is whatever error your function returned.
+
+A `ProviderError` from these failures has `StatusCode` 0, because no request
+reached the service. A token the service rejects with HTTP 401 or 403 is an
+ordinary `ErrAuthentication` with the status code set.
+
 ## HTTP Status Code Mapping
 
 The Anthropic, OpenAI, and Gemini providers map HTTP status
@@ -191,7 +211,10 @@ or the `Err` channel.
 
 The `NewClient` function returns a `ProviderError` with
 `ErrInvalidRequest` when you provide an empty provider name
-or an unregistered provider name:
+or an unregistered provider name. It also returns `ErrInvalidRequest` when
+the options do not suit the provider, for example `TokenSource` on a
+provider that does not accept it (`"anthropic does not support TokenSource"`),
+or `APIKey` on `vertex` or `sagemaker`:
 
 ```go
 client, err := llm.NewClient("", llm.Options{})

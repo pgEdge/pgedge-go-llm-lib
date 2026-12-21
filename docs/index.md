@@ -6,8 +6,9 @@ provider-agnostic interface.
 
 The library abstracts away provider-specific API differences so
 that you can write code once and switch between LLM providers
-with minimal changes. pgEdge Go LLM Library has zero external
-dependencies; the library uses only the Go standard library.
+with minimal changes. The core package and the original providers use only
+the Go standard library; the Azure, Vertex AI and SageMaker integrations
+link those clouds' SDKs, and only when you import them.
 
 pgEdge Go LLM Library supports the following features:
 

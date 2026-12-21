@@ -10,6 +10,13 @@ project adheres to
 
 ## [Unreleased]
 
+### Added
+- `Options.TokenSource`, with `llm.Token`, `llm.TokenSourceFunc` and `llm.CachingTokenSource`, for services whose credentials expire. The `openai` and `vertex` providers accept it and fetch a fresh bearer token for every request attempt; the other providers reject it with an error. The HTTP proxy keeps one cached token per configured provider
+- `llm/auth/azure`, which supplies Microsoft Entra ID tokens so the `openai` provider can reach Azure OpenAI and AI Foundry through `BaseURL`. Azure API-key use has not been verified against a live resource
+- `llm/auth/google`, which supplies Google Application Default Credentials tokens, or adapts an existing `oauth2.TokenSource`
+- The `vertex` provider for Google Vertex AI: chat and streaming through the OpenAI-compatible endpoint, and embeddings with `gemini-embedding-001`, `gemini-embedding-2`, `text-embedding-005` and `text-multilingual-embedding-002`
+- The `sagemaker` provider for Amazon SageMaker real-time endpoints: chat and streaming through the OpenAI-compatible route, and embeddings in the `openai` and `tei` formats or a custom one. Its chat bearer token has not been verified against a live endpoint
+
 ## [1.0.1] - 2026-12-02
 
 ### Fixed

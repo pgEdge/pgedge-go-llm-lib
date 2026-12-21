@@ -9,11 +9,12 @@
 
 // Package llm provides a unified Go interface to multiple
 // large-language-model and embedding/rerank providers (Anthropic,
-// OpenAI, Gemini, Ollama, TypeSafe, Voyage) through a single Client
-// interface.
+// OpenAI, Gemini, Ollama, TypeSafe, Voyage, Google Vertex AI, Amazon
+// SageMaker, and Azure OpenAI through the OpenAI provider) through a
+// single Client interface.
 //
 // Provider packages register themselves at import time via init().
-// Import the convenience package llm/all (for all six built-in
+// Import the convenience package llm/all (for all eight built-in
 // providers) or individual provider packages, then call NewClient.
 //
 // The Client surface covers:
@@ -43,8 +44,8 @@ import (
 )
 
 // Client is the unified interface for interacting with LLM providers.
-// All six built-in providers (Anthropic, OpenAI, Gemini, Ollama,
-// TypeSafe, Voyage) implement this interface.
+// All eight built-in providers (Anthropic, OpenAI, Gemini, Ollama,
+// TypeSafe, Voyage, Vertex AI, SageMaker) implement this interface.
 //
 // Create a Client with NewClient; import provider packages (or
 // llm/all) to register them.
