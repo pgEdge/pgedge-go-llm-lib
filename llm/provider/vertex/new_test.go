@@ -209,8 +209,8 @@ func TestEmbedEarlierTokenRedactedInError(t *testing.T) {
 	// The first request either reaches the handler or fails before it.
 	select {
 	case <-arrived:
-	case err := <-errc:
-		t.Fatalf("first request ended before reaching the server: %v", err)
+	case early := <-errc:
+		t.Fatalf("first request ended before reaching the server: %v", early)
 	}
 	if _, err = c.Embed(context.Background(), "y"); err == nil || strings.Contains(err.Error(), tok2) {
 		t.Fatalf("second request error = %v", err)
