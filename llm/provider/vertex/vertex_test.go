@@ -340,8 +340,43 @@ func TestChatStreamWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp == nil {
-		t.Fatal("nil response")
+	var text string
+	for _, b := range resp.Content {
+		text += b.Text
+	}
+	if text != "hi" {
+		t.Errorf("collected text = %q, want %q", text, "hi")
+	}
+}
+
+func TestChatStreamCancelReportsError(t *testing.T) {
+	release := make(chan struct{})
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 3; i++ {
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n"))
+		}
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}, "google/gemini-2.5-flash", vertex.Extension{})
+	t.Cleanup(func() { close(release) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s, err := c.ChatStream(ctx, llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	for {
+		if _, err = s.Recv(); err != nil {
+			break
+		}
+	}
+	if errors.Is(err, io.EOF) {
+		t.Fatal("cancelled stream ended with io.EOF instead of an error")
 	}
 }
 
@@ -400,6 +435,19 @@ func TestListModelsEmbeddingCatalogue(t *testing.T) {
 	infos, err := c.ListModelsWithMetadata(context.Background(), llm.WithCapabilities(llm.ModelCapabilityEmbeddings))
 	if err != nil || len(infos) != 4 {
 		t.Fatalf("infos = %v, err = %v", infos, err)
+	}
+	wantInfo := map[string][2]int{ // dimensions, context window
+		"gemini-embedding-001":            {3072, 2048},
+		"gemini-embedding-2":              {3072, 8192},
+		"text-embedding-005":              {768, 2048},
+		"text-multilingual-embedding-002": {768, 2048},
+	}
+	for _, info := range infos {
+		w := wantInfo[info.ID]
+		if info.Dimensions != w[0] || info.ContextWindow != w[1] {
+			t.Errorf("%s: dimensions %d, context window %d; want %d, %d",
+				info.ID, info.Dimensions, info.ContextWindow, w[0], w[1])
+		}
 	}
 	infos, err = c.ListModelsWithMetadata(context.Background(), llm.WithCapabilities(llm.ModelCapabilityChat))
 	if err != nil || len(infos) != 0 {

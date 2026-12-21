@@ -58,6 +58,12 @@ func (c *client) ChatStream(ctx context.Context, req llm.ChatRequest) (*llm.Stre
 				select {
 				case chunks <- ch:
 				case <-ctx.Done():
+					// Tell the consumer why the stream stopped, so
+					// it does not mistake it for a clean end.
+					select {
+					case errs <- ctx.Err():
+					default:
+					}
 					return
 				}
 			case e, ok := <-inErr:

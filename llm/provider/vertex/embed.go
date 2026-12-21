@@ -120,10 +120,10 @@ func (c *client) ListModelsWithMetadata(_ context.Context, opts ...llm.ListModel
 func embeddingCatalogue() []llm.ModelInfo {
 	caps := []llm.ModelCapability{llm.ModelCapabilityEmbeddings}
 	return []llm.ModelInfo{
-		{ID: "gemini-embedding-001", Capabilities: caps, Dimensions: 3072},
-		{ID: "gemini-embedding-2", Capabilities: caps},
-		{ID: "text-embedding-005", Capabilities: caps, Dimensions: 768},
-		{ID: "text-multilingual-embedding-002", Capabilities: caps, Dimensions: 768},
+		{ID: "gemini-embedding-001", Capabilities: caps, Dimensions: 3072, ContextWindow: 2048},
+		{ID: "gemini-embedding-2", Capabilities: caps, Dimensions: 3072, ContextWindow: 8192},
+		{ID: "text-embedding-005", Capabilities: caps, Dimensions: 768, ContextWindow: 2048},
+		{ID: "text-multilingual-embedding-002", Capabilities: caps, Dimensions: 768, ContextWindow: 2048},
 	}
 }
 
