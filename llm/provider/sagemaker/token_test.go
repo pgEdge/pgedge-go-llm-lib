@@ -114,11 +114,11 @@ func TestBearerTokenSignsEmptyPayloadHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := strings.TrimSuffix(decodeToken(t, tok.Value), "&Version=1")
-	u, err := url.Parse("https://" + s)
+	_, rawQuery, _ := strings.Cut(s, "?")
+	params, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := u.Query()
 	got := params.Get("X-Amz-Signature")
 	params.Del("X-Amz-Signature")
 

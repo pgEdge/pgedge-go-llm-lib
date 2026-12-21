@@ -677,6 +677,13 @@ func TestListModels(t *testing.T) {
 	if err != nil || fmt.Sprint(names) != "[my-endpoint]" {
 		t.Errorf("names = %v, err = %v", names, err)
 	}
+	if n := len(rec.all()); n != 0 {
+		t.Errorf("ListModels made %d HTTP requests", n)
+	}
+}
+
+func TestListModelsWithMetadata(t *testing.T) {
+	c, rec := newClient(t, chatOK, "m", Extension{Endpoint: "my-endpoint"})
 	infos, err := c.ListModelsWithMetadata(context.Background())
 	if err != nil || len(infos) != 1 || infos[0].ID != "my-endpoint" || len(infos[0].Capabilities) != 0 {
 		t.Errorf("infos = %+v, err = %v", infos, err)
