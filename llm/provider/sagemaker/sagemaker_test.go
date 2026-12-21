@@ -963,11 +963,82 @@ func TestFindExtension(t *testing.T) {
 	}
 }
 
-func TestHasOpenAIExtension(t *testing.T) {
-	if hasOpenAIExtension([]llm.ProviderExtension{Extension{}}) {
-		t.Error("reported an openai extension that is absent")
+func TestChatExtensions(t *testing.T) {
+	var nilOpenAI *openai.Extension
+	exts := []llm.ProviderExtension{nil, nilOpenAI, (*Extension)(nil), Extension{}}
+	got := chatExtensions(exts)
+	if len(got) != len(exts)+1 {
+		t.Fatalf("got %d extensions, want %d", len(got), len(exts)+1)
 	}
-	if !hasOpenAIExtension([]llm.ProviderExtension{Extension{}, openai.Extension{}}) {
-		t.Error("missed the openai extension")
+	if first, ok := got[0].(openai.Extension); !ok || first.ResponsesAPI == nil || *first.ResponsesAPI {
+		t.Errorf("first extension = %#v, want openai.Extension with ResponsesAPI false", got[0])
+	}
+
+	caller := &openai.Extension{ExtraBody: map[string]any{"k": "v"}}
+	got = chatExtensions([]llm.ProviderExtension{caller})
+	first, ok := got[0].(openai.Extension)
+	if !ok || first.ResponsesAPI == nil || *first.ResponsesAPI || first.ExtraBody["k"] != "v" {
+		t.Errorf("first extension = %#v, want a copy of the caller's with ResponsesAPI false", got[0])
+	}
+	if caller.ResponsesAPI != nil {
+		t.Error("caller's extension was modified")
+	}
+
+	for _, want := range []bool{true, false} {
+		got = chatExtensions([]llm.ProviderExtension{&openai.Extension{ResponsesAPI: llm.Bool(want)}})
+		if len(got) != 1 || *got[0].(*openai.Extension).ResponsesAPI != want {
+			t.Errorf("ResponsesAPI %v: got %#v", want, got)
+		}
+	}
+}
+
+// TestNewSkipsNilExtensions checks that nil entries and typed-nil
+// pointers among the extensions do not panic.
+func TestNewSkipsNilExtensions(t *testing.T) {
+	ext := Extension{Endpoint: "ep", Region: "us-west-2", Credentials: staticCreds()}
+	c, err := New(llm.Options{Extensions: []llm.ProviderExtension{ext, nil, (*openai.Extension)(nil), (*Extension)(nil)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Provider() != "sagemaker" {
+		t.Errorf("Provider = %q", c.Provider())
+	}
+}
+
+// TestNewCustomCodecAcceptsAnyFormat checks that a complete custom
+// codec pair overrides EmbeddingFormat, whatever it holds.
+func TestNewCustomCodecAcceptsAnyFormat(t *testing.T) {
+	dec := func([]byte) ([][]float64, llm.TokenUsage, error) { return nil, llm.TokenUsage{}, nil }
+	enc := func(string, []string) ([]byte, error) { return nil, nil }
+	for _, format := range []string{"custom", "bert", FormatTEI} {
+		ext := Extension{Endpoint: "ep", Region: "us-west-2", Credentials: staticCreds(),
+			EmbeddingFormat: format, EncodeEmbeddings: enc, DecodeEmbeddings: dec}
+		if _, err := New(llm.Options{Extensions: []llm.ProviderExtension{ext}}); err != nil {
+			t.Errorf("EmbeddingFormat %q: %v", format, err)
+		}
+	}
+}
+
+// TestPingReturnsContextError checks that Ping reports an ended
+// context as itself, not as an authentication failure.
+func TestPingReturnsContextError(t *testing.T) {
+	started := make(chan struct{})
+	creds := aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		close(started)
+		<-ctx.Done()
+		return aws.Credentials{}, errors.New("retrieval abandoned")
+	})
+	c, err := New(llm.Options{Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "us-west-2", Credentials: creds}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	err = c.Ping(ctx)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, llm.ErrAuthentication) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }

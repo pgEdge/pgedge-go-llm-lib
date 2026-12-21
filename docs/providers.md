@@ -479,7 +479,9 @@ model. The following table describes the supported embedding models:
 `EmbedBatch` splits a larger batch into requests of the batch size shown and
 returns the vectors in order. `ListModels` and `ListModelsWithMetadata`
 report these four embedding models; chat model discovery is not offered.
-`Ping` fetches a token to check the credentials and makes no HTTP call.
+`Ping` checks the credentials by fetching an access token, and does not call
+the model service, so it does not show that the project, location or model
+can be used.
 
 ## Amazon SageMaker
 
@@ -592,8 +594,9 @@ clock, but they cannot show that AWS accepts it.
 
 `ListModels` and `ListModelsWithMetadata` return only the configured endpoint
 name, with no capabilities, because the library cannot know what the
-container serves. `Ping` retrieves credentials and generates a token, and
-makes no HTTP call.
+container serves. `Ping` checks the credentials by retrieving the AWS
+credentials and signing a token, and does not call the model service, so it
+does not show that the endpoint can be reached.
 
 ## Custom Base URLs
 

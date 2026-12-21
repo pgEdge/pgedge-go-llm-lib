@@ -285,3 +285,54 @@ func TestTokenSourceCancelledFetchMatchesAPIKeyPath(t *testing.T) {
 		t.Errorf("server was hit %d times, want 0", n)
 	}
 }
+
+// TestTokenSourceEarlierTokenRedactedInError checks that an error is
+// scrubbed of the token its own request carried, even after another
+// request has moved the client on to a newer token.
+func TestTokenSourceEarlierTokenRedactedInError(t *testing.T) {
+	const (
+		tok1 = "test-access-token-not-real-1111111111111111AbCd"
+		tok2 = "test-access-token-not-real-2222222222222222AbCd"
+	)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if tok == tok1 {
+			close(arrived)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid token ` + tok + ` supplied"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	// The first token expires inside the refresh margin, so the second
+	// request fetches tok2 whilst the first is still in flight.
+	var calls atomic.Int32
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		if calls.Add(1) == 1 {
+			return llm.Token{Value: tok1, Expiry: time.Now().Add(time.Minute)}, nil
+		}
+		return llm.Token{Value: tok2, Expiry: time.Now().Add(time.Hour)}, nil
+	})
+	c := newTokenClient(t, &tokenServer{Server: srv}, src)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.ListModels(context.Background())
+		errc <- err
+	}()
+	<-arrived
+	if _, err := c.ListModels(context.Background()); err == nil || strings.Contains(err.Error(), tok2) {
+		t.Fatalf("second request error = %v", err)
+	}
+	close(release)
+	err := <-errc
+	if err == nil {
+		t.Fatal("first request succeeded, want an error")
+	}
+	if strings.Contains(err.Error(), tok1) {
+		t.Errorf("error leaks the token its request carried: %q", err)
+	}
+}

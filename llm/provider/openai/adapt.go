@@ -10,6 +10,7 @@
 package openai
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -377,7 +378,8 @@ func (c *client) logAdjustment(param, action string) {
 // omitEffort tells it to leave reasoning effort out of this call's
 // requests. A rejection that names one of the extra body fields is
 // returned as it is, since the caller asked for that field and the
-// client cannot know how to adjust it.
+// client cannot know how to adjust it. ctx is the one send's requests
+// are made under, and is used only to redact the final error.
 //
 // A rejected reasoning effort level is replaced by its neighbour
 // towards medium once per call. If the neighbour is rejected as well,
@@ -385,7 +387,7 @@ func (c *client) logAdjustment(param, action string) {
 // only one level (GPT-5 Pro takes only "high") still gets a request it
 // accepts within maxSends; every rejected level is still remembered,
 // so later calls start nearer a level the model accepts.
-func sendWithAdjustments[T any](c *client, extra map[string]any, send func(responses, omitEffort bool) (T, *rejection, error)) (T, error) {
+func sendWithAdjustments[T any](ctx context.Context, c *client, extra map[string]any, send func(responses, omitEffort bool) (T, *rejection, error)) (T, error) {
 	applied := map[string]bool{}
 	omitEffort, stepped := false, false
 	for sends := 1; ; sends++ {
@@ -395,13 +397,13 @@ func sendWithAdjustments[T any](c *client, extra map[string]any, send func(respo
 		}
 		if namesExtraField(rej.body, extra) {
 			var zero T
-			return zero, c.mapError(rej.status, rej.body)
+			return zero, c.mapError(ctx, rej.status, rej.body)
 		}
 		param, action := c.classify(rej)
 		key := param + "/" + action
 		if param == "" || applied[key] {
 			var zero T
-			return zero, c.mapError(rej.status, rej.body)
+			return zero, c.mapError(ctx, rej.status, rej.body)
 		}
 		applied[key] = true
 		if param == adjustEffort && action != actionEffortAll && action != actionEffortThisCall {
@@ -419,7 +421,7 @@ func sendWithAdjustments[T any](c *client, extra map[string]any, send func(respo
 		}
 		if sends == maxSends {
 			var zero T
-			return zero, c.mapError(rej.status, rej.body)
+			return zero, c.mapError(ctx, rej.status, rej.body)
 		}
 	}
 }

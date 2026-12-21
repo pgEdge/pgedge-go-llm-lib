@@ -52,7 +52,8 @@ type cachingTokenSource struct {
 	// callers queued behind one reuse its token rather than fetching
 	// again. It is a channel rather than a mutex so that a queued
 	// caller can give up when its context ends, even if the fetch in
-	// progress never returns.
+	// progress never returns. The goroutine running a fetch releases
+	// it, not the caller that started the fetch.
 	sem chan struct{}
 
 	// mu guards cached and valid. It is only ever held briefly, never
@@ -64,16 +65,21 @@ type cachingTokenSource struct {
 
 // CachingTokenSource wraps src so that its token is reused until five
 // minutes before it expires. A token with a zero Expiry is reused until
-// Invalidate clears it. Concurrent callers share one fetch; a caller
-// queued behind it returns ctx.Err() if its context ends first, and a
-// failed fetch is returned to its caller and not cached, so the next
-// caller in the queue tries the source again. A nil src
-// returns nil, and a source that is already caching is returned
-// unchanged.
+// Invalidate clears it. Concurrent callers share one fetch, and any
+// caller, including the one that started the fetch, returns ctx.Err()
+// if its context ends before a token is available. The fetch itself
+// runs on until src returns, even when the caller that started it has
+// given up, and no other fetch starts until it does; a token it
+// obtains is cached for the next caller. A failed fetch is returned to
+// its caller, if that caller is still waiting, and not cached, so the
+// next caller tries the source again. A nil src returns nil, and a
+// source that is already caching is returned unchanged.
 //
 // The returned value also has an Invalidate(stale string) method, which
-// discards the cached token if its Value equals stale; callers use it
-// after a request made with that token is rejected with HTTP 401.
+// discards the cached token if its Value equals stale, and passes stale
+// on to src's own Invalidate method when src has one, so that a source
+// with a cache of its own can drop it too; callers use it after a
+// request made with that token is rejected with HTTP 401.
 func CachingTokenSource(src TokenSource) TokenSource {
 	if src == nil {
 		return nil
@@ -84,10 +90,16 @@ func CachingTokenSource(src TokenSource) TokenSource {
 	return &cachingTokenSource{src: src, sem: make(chan struct{}, 1)}
 }
 
+// fetchResult carries the outcome of one fetch from the source.
+type fetchResult struct {
+	tok Token
+	err error
+}
+
 // Token returns the cached token, fetching a new one when there is none
-// or it is within the refresh margin of its expiry. A caller waiting
-// for another caller's fetch to finish returns ctx.Err() if ctx ends
-// first.
+// or it is within the refresh margin of its expiry. A caller returns
+// ctx.Err() if ctx ends before a token is available, whether it is
+// waiting for its own fetch or for another caller's.
 func (c *cachingTokenSource) Token(ctx context.Context) (Token, error) {
 	if tok, ok := c.fresh(); ok {
 		return tok, nil
@@ -98,24 +110,44 @@ func (c *cachingTokenSource) Token(ctx context.Context) (Token, error) {
 	case <-ctx.Done():
 		return Token{}, ctx.Err()
 	}
-	defer func() { <-c.sem }()
 
 	// The fetch this caller queued behind may have filled the cache. If
 	// it failed instead, this caller tries the source itself.
 	if tok, ok := c.fresh(); ok {
+		<-c.sem
 		return tok, nil
 	}
 
+	// The fetch runs in its own goroutine, which keeps the slot until
+	// src returns, so that this caller can stop waiting when ctx ends
+	// even if src ignores ctx.
+	done := make(chan fetchResult, 1)
+	go c.fetch(ctx, done)
+	select {
+	case r := <-done:
+		return r.tok, r.err
+	case <-ctx.Done():
+		return Token{}, ctx.Err()
+	}
+}
+
+// fetch gets a token from the source, caches it if the fetch
+// succeeded, reports the result on done and releases the fetch slot.
+// done must have room for the result, as nobody may be left to
+// receive it.
+func (c *cachingTokenSource) fetch(ctx context.Context, done chan<- fetchResult) {
+	defer func() { <-c.sem }()
 	tok, err := c.src.Token(ctx)
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err != nil {
 		c.cached, c.valid = Token{}, false
-		return Token{}, err
+		tok = Token{}
+	} else {
+		c.cached, c.valid = tok, true
 	}
-	c.cached, c.valid = tok, true
-	return tok, nil
+	c.mu.Unlock()
+	done <- fetchResult{tok: tok, err: err}
 }
 
 // fresh returns the cached token if there is one outside the refresh
@@ -131,11 +163,15 @@ func (c *cachingTokenSource) fresh() (Token, bool) {
 }
 
 // Invalidate discards the cached token if its Value equals stale, so a
-// token that has been replaced in the meantime is left alone.
+// token that has been replaced in the meantime is left alone. It then
+// passes stale to the source's own Invalidate method, if it has one.
 func (c *cachingTokenSource) Invalidate(stale string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.valid && c.cached.Value == stale {
 		c.cached, c.valid = Token{}, false
+	}
+	c.mu.Unlock()
+	if inv, ok := c.src.(interface{ Invalidate(string) }); ok {
+		inv.Invalidate(stale)
 	}
 }

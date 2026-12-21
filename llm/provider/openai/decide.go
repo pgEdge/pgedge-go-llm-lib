@@ -19,6 +19,7 @@ import (
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
+	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/tokenauth"
 )
 
 // DefaultDecisionModel is the model Decide uses when the request names
@@ -102,6 +103,7 @@ func (c *client) Decide(ctx context.Context, req llm.DecisionRequest) (*llm.Deci
 		}
 		return nil, err
 	}
+	ctx = tokenauth.WithRecord(ctx)
 	var raw decisionResponseWire
 	status, body, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/decisions", c.headers(), buildDecisionRequest(req), &raw)
@@ -114,7 +116,7 @@ func (c *client) Decide(ctx context.Context, req llm.DecisionRequest) (*llm.Deci
 		return nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
-		return nil, c.mapError(status, body)
+		return nil, c.mapError(ctx, status, body)
 	}
 	if err != nil {
 		return nil, c.decodeError(status, err)

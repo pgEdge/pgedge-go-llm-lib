@@ -139,6 +139,10 @@ func validateEmbedding(ext *Extension) error {
 	if (ext.EncodeEmbeddings == nil) != (ext.DecodeEmbeddings == nil) {
 		return invalid("EncodeEmbeddings and DecodeEmbeddings must be set together")
 	}
+	if ext.EncodeEmbeddings != nil {
+		// The custom pair replaces EmbeddingFormat, whatever it holds.
+		return nil
+	}
 	switch ext.EmbeddingFormat {
 	case "", FormatOpenAI, FormatTEI:
 		return nil
@@ -177,13 +181,7 @@ func newChat(opts llm.Options, src llm.TokenSource, baseURL string) (llm.Client,
 	inner.BaseURL = baseURL
 	inner.APIKey = ""
 	inner.TokenSource = src
-	// SageMaker's OpenAI-compatible route serves chat/completions only,
-	// so openai must never reroute to /v1/responses. A caller's own
-	// openai.Extension wins.
-	inner.Extensions = append([]llm.ProviderExtension(nil), opts.Extensions...)
-	if !hasOpenAIExtension(inner.Extensions) {
-		inner.Extensions = append(inner.Extensions, openai.Extension{ResponsesAPI: llm.Bool(false)})
-	}
+	inner.Extensions = chatExtensions(opts.Extensions)
 	chat, err := openai.New(inner)
 	if err != nil {
 		return nil, rewriteError(err)
@@ -211,13 +209,35 @@ func newHTTPClient(opts llm.Options, creds aws.CredentialsProvider, region strin
 		httpclient.WithInnerTransport(signingTransport(creds, region, now)))
 }
 
-func hasOpenAIExtension(exts []llm.ProviderExtension) bool {
+// chatExtensions returns the extensions for the inner openai client.
+// SageMaker's OpenAI-compatible route serves chat/completions only, so
+// openai must never reroute to /v1/responses: unless the caller's own
+// openai.Extension sets ResponsesAPI, a copy of it (or an empty one)
+// with ResponsesAPI false is put first, where openai looks first. The
+// caller's slice and extension are not modified.
+func chatExtensions(exts []llm.ProviderExtension) []llm.ProviderExtension {
+	ext, _ := openAIExtension(exts)
+	if ext.ResponsesAPI != nil {
+		return append([]llm.ProviderExtension(nil), exts...)
+	}
+	ext.ResponsesAPI = llm.Bool(false)
+	return append([]llm.ProviderExtension{ext}, exts...)
+}
+
+// openAIExtension returns the first openai.Extension in exts, by value
+// or non-nil pointer, as openai itself finds it.
+func openAIExtension(exts []llm.ProviderExtension) (openai.Extension, bool) {
 	for _, e := range exts {
-		if e.ProviderName() == "openai" {
-			return true
+		switch v := e.(type) {
+		case openai.Extension:
+			return v, true
+		case *openai.Extension:
+			if v != nil {
+				return *v, true
+			}
 		}
 	}
-	return false
+	return openai.Extension{}, false
 }
 
 // findExtension locates a sagemaker.Extension, by value or pointer.
@@ -261,9 +281,13 @@ func (c *client) addUsage(u llm.TokenUsage) {
 }
 
 // Ping retrieves the AWS credentials and generates a bearer token, and
-// makes no HTTP call.
+// makes no call to the model service. If ctx ends first, ctx.Err() is
+// returned.
 func (c *client) Ping(ctx context.Context) error {
 	if _, err := c.src.Token(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return credentialsError(err)
 	}
 	return nil

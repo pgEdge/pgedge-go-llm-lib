@@ -268,6 +268,9 @@ func TestEmbedBatchSplitsAndOrders(t *testing.T) {
 	if n := len(rec.all()); n != 2 {
 		t.Fatalf("want 2 requests, got %d", n)
 	}
+	if len(vecs) != len(texts) {
+		t.Fatalf("got %d vectors, want %d", len(vecs), len(texts))
+	}
 	for i, v := range vecs {
 		if len(v) != 1 || v[0] != float64(len(texts[i])) {
 			t.Errorf("vecs[%d] = %v, want [%d]", i, v, len(texts[i]))

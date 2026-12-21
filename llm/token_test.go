@@ -250,3 +250,71 @@ func TestCachingTokenSourceIdempotentWrap(t *testing.T) {
 		t.Fatal("CachingTokenSource(nil) != nil")
 	}
 }
+
+// TestCachingTokenSourceOwnerHonoursContext checks that the caller
+// whose fetch is in progress returns when its context ends, even
+// though the source ignores it, and that the token the fetch obtains
+// afterwards is cached for the next caller.
+func TestCachingTokenSourceOwnerHonoursContext(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var calls atomic.Int32
+	src := CachingTokenSource(TokenSourceFunc(func(context.Context) (Token, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release // ignores its context
+		return Token{Value: "late"}, nil
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := src.Token(ctx)
+		errc <- err
+	}()
+	<-started
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("owner error = %v, want context.Canceled", err)
+	}
+
+	close(release)
+	tok, err := src.Token(context.Background())
+	if err != nil || tok.Value != "late" {
+		t.Fatalf("next caller got %+v, %v", tok, err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("source called %d times, want 1", n)
+	}
+}
+
+// invalidatingSource records the values passed to its Invalidate.
+type invalidatingSource struct {
+	mu    sync.Mutex
+	stale []string
+}
+
+func (s *invalidatingSource) Token(context.Context) (Token, error) {
+	return Token{Value: "inner"}, nil
+}
+
+func (s *invalidatingSource) Invalidate(stale string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stale = append(s.stale, stale)
+}
+
+func TestCachingTokenSourceInvalidateReachesSource(t *testing.T) {
+	inner := &invalidatingSource{}
+	src := CachingTokenSource(inner)
+	if _, err := src.Token(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	src.(interface{ Invalidate(string) }).Invalidate("inner")
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	if len(inner.stale) != 1 || inner.stale[0] != "inner" {
+		t.Errorf("source Invalidate calls = %q, want [\"inner\"]", inner.stale)
+	}
+}

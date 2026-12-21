@@ -173,10 +173,14 @@ func CachingTokenSource(src TokenSource) TokenSource
 `TokenSourceFunc` adapts a function to the interface.
 `CachingTokenSource` returns a source that reuses a token until five minutes
 before its `Expiry`, and indefinitely when `Expiry` is zero, until a request
-made with that token receives HTTP 401. Concurrent callers share one fetch,
-and a caller waiting for it returns its context's error if that context ends
-first. A failed fetch is returned and not cached, so the next caller tries the
-source again. A nil argument returns nil, and
+made with that token receives HTTP 401; the 401 is also passed on to the
+wrapped source when it has an `Invalidate(stale string)` method, so a source
+with a cache of its own can drop it too. Concurrent callers share one fetch,
+and any caller, including the one that started the fetch, returns its
+context's error if that context ends first. The fetch runs on until the source
+returns, and a token it obtains is cached for the next caller. A failed fetch
+is returned and not cached, so the next caller tries the source again. A nil
+argument returns nil, and
 a source that is already caching is returned unchanged, so wrapping twice is
 harmless.
 
@@ -195,8 +199,15 @@ sources:
   `azidentity.NewDefaultAzureCredential`, and requests the
   `https://cognitiveservices.azure.com/.default` scope.
 - `google.NewTokenSource(ctx)` uses Application Default Credentials with the
-  `https://www.googleapis.com/auth/cloud-platform` scope.
-- `google.FromOAuth2(ts)` adapts an existing `oauth2.TokenSource`.
+  `https://www.googleapis.com/auth/cloud-platform` scope. After a token it
+  returned is rejected with HTTP 401, it looks the credentials up again, so
+  the next request gets a new token rather than the one the oauth2 package
+  has cached. The oauth2 package takes the HTTP client for its token requests
+  from `ctx` (see `oauth2.HTTPClient`), and `ctx` is kept for later lookups,
+  so it should not be one that ends.
+- `google.FromOAuth2(ts)` adapts an existing `oauth2.TokenSource`. The
+  adapted source cannot be made to refresh after a 401, so a source that
+  caches its token returns a rejected token again until it expires.
 
 A source that fails makes the request fail with `ErrAuthentication`, without
 retrying; see [Error Handling](error_handling.md#credential-errors).

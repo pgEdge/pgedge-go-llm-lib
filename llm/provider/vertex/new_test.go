@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,12 +55,163 @@ func TestFindExtension(t *testing.T) {
 	}
 }
 
-func TestHasOpenAIExtension(t *testing.T) {
-	if hasOpenAIExtension([]llm.ProviderExtension{Extension{}}) {
-		t.Error("reported an openai extension that is absent")
+func TestChatExtensions(t *testing.T) {
+	var nilOpenAI *openai.Extension
+	exts := []llm.ProviderExtension{nil, nilOpenAI, (*Extension)(nil), Extension{}}
+	got := chatExtensions(exts)
+	if len(got) != len(exts)+1 {
+		t.Fatalf("got %d extensions, want %d", len(got), len(exts)+1)
 	}
-	if !hasOpenAIExtension([]llm.ProviderExtension{Extension{}, openai.Extension{}}) {
-		t.Error("missed the openai extension")
+	if first, ok := got[0].(openai.Extension); !ok || first.ResponsesAPI == nil || *first.ResponsesAPI {
+		t.Errorf("first extension = %#v, want openai.Extension with ResponsesAPI false", got[0])
+	}
+
+	// A caller's extension without ResponsesAPI is copied, with the
+	// copy defaulted to false and the original left alone.
+	caller := &openai.Extension{ExtraBody: map[string]any{"k": "v"}}
+	got = chatExtensions([]llm.ProviderExtension{caller})
+	first, ok := got[0].(openai.Extension)
+	if !ok || first.ResponsesAPI == nil || *first.ResponsesAPI || first.ExtraBody["k"] != "v" {
+		t.Errorf("first extension = %#v, want a copy of the caller's with ResponsesAPI false", got[0])
+	}
+	if caller.ResponsesAPI != nil {
+		t.Error("caller's extension was modified")
+	}
+
+	// An explicit setting, true or false, is kept as the caller gave it.
+	for _, want := range []bool{true, false} {
+		in := []llm.ProviderExtension{openai.Extension{ResponsesAPI: llm.Bool(want)}}
+		got = chatExtensions(in)
+		if len(got) != 1 || *got[0].(openai.Extension).ResponsesAPI != want {
+			t.Errorf("ResponsesAPI %v: got %#v", want, got)
+		}
+	}
+}
+
+// TestNewSkipsNilExtensions checks that nil entries and typed-nil
+// pointers among the extensions do not panic.
+func TestNewSkipsNilExtensions(t *testing.T) {
+	c, err := New(baseOptions(nil, (*openai.Extension)(nil), (*Extension)(nil), Extension{Project: "p", Location: "l"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Provider() != "vertex" {
+		t.Errorf("Provider = %q", c.Provider())
+	}
+}
+
+// TestNewExtraBodyOnlyExtensionStaysOnChatCompletions checks that a
+// caller's openai.Extension that leaves ResponsesAPI unset does not let
+// a rejection reroute chat to /responses.
+func TestNewExtraBodyOnlyExtensionStaysOnChatCompletions(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"This model is only supported in v1/responses and not in v1/chat/completions.","type":"invalid_request_error"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	opts := baseOptions(Extension{Project: "p", Location: "l"}, openai.Extension{ExtraBody: map[string]any{"k": "v"}})
+	opts.BaseURL = srv.URL
+	opts.Model = "google/gemini-2.5-flash"
+	opts.Retry = llm.RetryConfig{Disabled: true}
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}); err == nil {
+			t.Fatal("want error")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range paths {
+		if strings.HasSuffix(p, "/responses") {
+			t.Errorf("unexpected request to %s", p)
+		}
+	}
+}
+
+// TestPingReturnsContextError checks that Ping reports an ended
+// context as itself, not as an authentication failure.
+func TestPingReturnsContextError(t *testing.T) {
+	opts := baseOptions()
+	opts.TokenSource = llm.TokenSourceFunc(func(ctx context.Context) (llm.Token, error) {
+		<-ctx.Done()
+		return llm.Token{}, ctx.Err()
+	})
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = c.Ping(ctx)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, llm.ErrAuthentication) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// TestEmbedEarlierTokenRedactedInError checks that an embedding error
+// is scrubbed of the token its own request carried, even after another
+// request has moved the client on to a newer token.
+func TestEmbedEarlierTokenRedactedInError(t *testing.T) {
+	const (
+		tok1 = "test-vertex-token-not-real-1111111111111111AbCd"
+		tok2 = "test-vertex-token-not-real-2222222222222222AbCd"
+	)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if tok == tok1 {
+			close(arrived)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid token ` + tok + ` supplied"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	// The first token expires inside the refresh margin, so the second
+	// request fetches tok2 whilst the first is still in flight.
+	var calls atomic.Int32
+	opts := baseOptions()
+	opts.TokenSource = llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		if calls.Add(1) == 1 {
+			return llm.Token{Value: tok1, Expiry: time.Now().Add(time.Minute)}, nil
+		}
+		return llm.Token{Value: tok2, Expiry: time.Now().Add(time.Hour)}, nil
+	})
+	opts.BaseURL = srv.URL
+	opts.Model = "text-embedding-005"
+	opts.Retry = llm.RetryConfig{Disabled: true}
+	c, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	errc := make(chan error, 1)
+	go func() {
+		_, embedErr := c.Embed(context.Background(), "x")
+		errc <- embedErr
+	}()
+	<-arrived
+	if _, err = c.Embed(context.Background(), "y"); err == nil || strings.Contains(err.Error(), tok2) {
+		t.Fatalf("second request error = %v", err)
+	}
+	close(release)
+	err = <-errc
+	if err == nil {
+		t.Fatal("first request succeeded, want an error")
+	}
+	if strings.Contains(err.Error(), tok1) {
+		t.Errorf("error leaks the token its request carried: %q", err)
 	}
 }
 

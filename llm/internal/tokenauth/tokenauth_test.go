@@ -162,3 +162,33 @@ func TestBearerTransportCancelledFetchIsContextError(t *testing.T) {
 		t.Errorf("err = %v, reported as a credential failure", err)
 	}
 }
+
+// TestRecordCollectsTokensSent checks that every token sent under a
+// recording context is reported once, and that a context without a
+// record reports none.
+func TestRecordCollectsTokensSent(t *testing.T) {
+	var n atomic.Int32
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		return llm.Token{Value: "t" + strconv.Itoa(int(n.Add(1)%2))}, nil
+	})
+	rt := Transport(src)(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}))
+
+	ctx := WithRecord(context.Background())
+	if WithRecord(ctx) != ctx {
+		t.Error("WithRecord did not reuse the existing record")
+	}
+	for range 3 {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid/", nil)
+		if _, err := rt.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(Sent(ctx), ","); got != "t1,t0" {
+		t.Errorf("Sent = %q, want \"t1,t0\"", got)
+	}
+	if got := Sent(context.Background()); got != nil {
+		t.Errorf("Sent without a record = %q, want nil", got)
+	}
+}

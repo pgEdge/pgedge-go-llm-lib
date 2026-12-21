@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
@@ -31,7 +30,6 @@ type client struct {
 	opts       llm.Options
 	ext        Extension
 	embedURL   string // up to and including ".../publishers/google/models/"
-	lastToken  atomic.Value
 
 	usageMu sync.Mutex
 	usage   llm.TokenUsage
@@ -63,9 +61,12 @@ func (c *client) addUsage(u llm.TokenUsage) {
 }
 
 // Ping fetches a token, which verifies the credentials, and makes no
-// HTTP call.
+// call to the model service. If ctx ends first, ctx.Err() is returned.
 func (c *client) Ping(ctx context.Context) error {
 	if _, err := c.src.Token(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return &llm.ProviderError{
 			Err:      llm.ErrAuthentication,
 			Provider: providerName,
@@ -197,6 +198,7 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 }
 
 func (c *client) predict(ctx context.Context, model string, texts []string) ([][]float64, int, error) {
+	ctx = tokenauth.WithRecord(ctx)
 	req := c.predictRequest(texts)
 	var resp predictResponse
 	headers := map[string]string{"Content-Type": "application/json"}
@@ -208,7 +210,7 @@ func (c *client) predict(ctx context.Context, model string, texts []string) ([][
 		}
 		return nil, 0, &llm.ProviderError{
 			Err:        llm.ErrProviderError,
-			Message:    redact.Message(err.Error(), c.token()),
+			Message:    redact.Message(err.Error(), tokenauth.Sent(ctx)...),
 			Provider:   providerName,
 			StatusCode: status,
 		}
@@ -216,7 +218,7 @@ func (c *client) predict(ctx context.Context, model string, texts []string) ([][
 	if status < 200 || status >= 300 {
 		return nil, 0, &llm.ProviderError{
 			Err:        statusToErr(status),
-			Message:    c.errorMessage(status, body),
+			Message:    errorMessage(status, body, tokenauth.Sent(ctx)),
 			Provider:   providerName,
 			StatusCode: status,
 		}
@@ -265,17 +267,13 @@ func embeddingsFrom(resp predictResponse, want int) ([][]float64, int, error) {
 	return vecs, tokens, nil
 }
 
-func (c *client) token() string {
-	s, _ := c.lastToken.Load().(string)
-	return s
-}
-
 // errorMessage builds the message for a non-2xx response. Like the
 // other providers it never quotes a body it could not parse, and the
-// text it does use is scrubbed of the last bearer token sent.
-func (c *client) errorMessage(status int, body []byte) string {
+// text it does use is scrubbed of the bearer tokens sent for the
+// request, given in tokens.
+func errorMessage(status int, body []byte, tokens []string) string {
 	detail := parseErrorMessage(body)
-	if detail = redact.Message(detail, c.token()); detail == "" {
+	if detail = redact.Message(detail, tokens...); detail == "" {
 		return fmt.Sprintf("HTTP %d", status)
 	}
 	return fmt.Sprintf("HTTP %d: %s", status, detail)

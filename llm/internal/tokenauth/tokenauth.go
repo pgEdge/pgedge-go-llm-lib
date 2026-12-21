@@ -12,8 +12,10 @@
 package tokenauth
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
@@ -49,6 +51,7 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, &httpclient.CredentialError{Err: err}
 	}
+	note(req.Context(), tok.Value)
 	clone := req.Clone(req.Context())
 	clone.Header.Set("Authorization", "Bearer "+tok.Value)
 
@@ -59,6 +62,57 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return resp, err
+}
+
+// recordKey is the context key for a *record.
+type recordKey struct{}
+
+// record holds the bearer tokens sent under one context.
+type record struct {
+	mu     sync.Mutex
+	values []string
+}
+
+func (r *record) add(v string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, have := range r.values {
+		if have == v {
+			return
+		}
+	}
+	r.values = append(r.values, v)
+}
+
+// note adds v to the record in ctx, if there is one.
+func note(ctx context.Context, v string) {
+	if rec, ok := ctx.Value(recordKey{}).(*record); ok {
+		rec.add(v)
+	}
+}
+
+// WithRecord returns a copy of ctx under which Transport records each
+// bearer token it sends, so that an error built from a response can be
+// scrubbed of exactly the tokens its requests carried, rather than of
+// whichever token the client sent last. A ctx that already carries a
+// record is returned unchanged, so nested calls share one record.
+func WithRecord(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(recordKey{}).(*record); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, recordKey{}, &record{})
+}
+
+// Sent returns the bearer tokens Transport has sent under ctx, which
+// must have come from WithRecord; otherwise it returns nil.
+func Sent(ctx context.Context) []string {
+	rec, ok := ctx.Value(recordKey{}).(*record)
+	if !ok {
+		return nil
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return append([]string(nil), rec.values...)
 }
 
 // CloseIdleConnections passes through to the inner transport.

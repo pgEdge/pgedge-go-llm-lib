@@ -13,7 +13,9 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"sync/atomic"
+	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/auth/google"
@@ -23,6 +25,11 @@ import (
 )
 
 const providerName = "vertex"
+
+// adcFetchTimeout bounds each HTTP request the oauth2 package makes to
+// fetch a token for Application Default Credentials, so that a stalled
+// fetch frees the shared token cache for the next caller.
+const adcFetchTimeout = 30 * time.Second
 
 // hostForLocation returns the Vertex AI API host for a location.
 func hostForLocation(location string) string {
@@ -75,7 +82,7 @@ func New(opts llm.Options) (llm.Client, error) {
 		chat:     chat,
 		embedURL: host + projectPath + "/publishers/google/models/",
 	}
-	c.httpClient = newHTTPClient(opts, tokenauth.Transport(&recordingSource{TokenSource: shared, last: &c.lastToken}))
+	c.httpClient = newHTTPClient(opts, tokenauth.Transport(shared))
 	return c, nil
 }
 
@@ -101,12 +108,17 @@ func resolveHost(opts llm.Options, ext *Extension) (string, error) {
 }
 
 // tokenSource returns opts.TokenSource, or Application Default
-// Credentials when it is nil.
+// Credentials when it is nil. The oauth2 package makes its token
+// requests with the HTTP client it finds in the context given to
+// google.NewTokenSource, and that client has a timeout, because the
+// oauth2 token sources take no context of their own and so cannot be
+// cancelled by the caller.
 func tokenSource(opts llm.Options) (llm.TokenSource, error) {
 	if opts.TokenSource != nil {
 		return opts.TokenSource, nil
 	}
-	src, err := google.NewTokenSource(context.Background())
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: adcFetchTimeout})
+	src, err := google.NewTokenSource(ctx)
 	if err != nil {
 		return nil, &llm.ProviderError{
 			Err:      llm.ErrAuthentication,
@@ -123,12 +135,7 @@ func newChat(opts llm.Options, src llm.TokenSource, baseURL string) (llm.Client,
 	inner.BaseURL = baseURL
 	inner.APIKey = ""
 	inner.TokenSource = src
-	// Vertex serves chat/completions only, so openai must never
-	// reroute to /v1/responses. A caller's own openai.Extension wins.
-	inner.Extensions = append([]llm.ProviderExtension(nil), opts.Extensions...)
-	if !hasOpenAIExtension(inner.Extensions) {
-		inner.Extensions = append(inner.Extensions, openai.Extension{ResponsesAPI: llm.Bool(false)})
-	}
+	inner.Extensions = chatExtensions(opts.Extensions)
 	chat, err := openai.New(inner)
 	if err != nil {
 		return nil, rewriteError(err)
@@ -156,13 +163,35 @@ func newHTTPClient(opts llm.Options, inner func(http.RoundTripper) http.RoundTri
 		httpclient.WithInnerTransport(inner))
 }
 
-func hasOpenAIExtension(exts []llm.ProviderExtension) bool {
+// chatExtensions returns the extensions for the inner openai client.
+// Vertex serves chat/completions only, so openai must never reroute to
+// /v1/responses: unless the caller's own openai.Extension sets
+// ResponsesAPI, a copy of it (or an empty one) with ResponsesAPI false
+// is put first, where openai looks first. The caller's slice and
+// extension are not modified.
+func chatExtensions(exts []llm.ProviderExtension) []llm.ProviderExtension {
+	ext, _ := openAIExtension(exts)
+	if ext.ResponsesAPI != nil {
+		return append([]llm.ProviderExtension(nil), exts...)
+	}
+	ext.ResponsesAPI = llm.Bool(false)
+	return append([]llm.ProviderExtension{ext}, exts...)
+}
+
+// openAIExtension returns the first openai.Extension in exts, by value
+// or non-nil pointer, as openai itself finds it.
+func openAIExtension(exts []llm.ProviderExtension) (openai.Extension, bool) {
 	for _, e := range exts {
-		if e.ProviderName() == "openai" {
-			return true
+		switch v := e.(type) {
+		case openai.Extension:
+			return v, true
+		case *openai.Extension:
+			if v != nil {
+				return *v, true
+			}
 		}
 	}
-	return false
+	return openai.Extension{}, false
 }
 
 // findExtension locates a vertex.Extension, by value or pointer.
@@ -178,25 +207,4 @@ func findExtension(exts []llm.ProviderExtension) *Extension {
 		}
 	}
 	return nil
-}
-
-// recordingSource remembers the last token handed out so that error
-// messages can be scrubbed of it. It forwards Invalidate.
-type recordingSource struct {
-	llm.TokenSource
-	last *atomic.Value
-}
-
-func (r *recordingSource) Token(ctx context.Context) (llm.Token, error) {
-	tok, err := r.TokenSource.Token(ctx)
-	if err == nil {
-		r.last.Store(tok.Value)
-	}
-	return tok, err
-}
-
-func (r *recordingSource) Invalidate(stale string) {
-	if inv, ok := r.TokenSource.(interface{ Invalidate(string) }); ok {
-		inv.Invalidate(stale)
-	}
 }
