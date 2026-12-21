@@ -132,8 +132,11 @@ When a `TokenSource`, or the AWS credentials behind SageMaker, cannot supply a
 credential, the request fails with a `ProviderError` that wraps
 `ErrAuthentication`. The provider does not retry it, because retrying would
 only repeat the failed lookup, and `OnRetry` is not called. Check for it with
-`errors.Is(err, llm.ErrAuthentication)`. The message starts with the provider
-and `credentials:`, and the auth helper adds the cloud:
+`errors.Is(err, llm.ErrAuthentication)`. If the request's context is cancelled
+or its deadline passes whilst the credential is being fetched, the request
+fails with the context's error instead, as any other interrupted request does.
+The message starts with the provider and `credentials:`, and the auth helper
+adds the cloud:
 
 - `openai: credentials: azure credentials: ...` for Azure through the
   `openai` provider.

@@ -182,18 +182,17 @@ func (c *client) EmbedBatch(ctx context.Context, texts []string) ([][]float64, e
 	}
 	size := batchSize(model)
 	out := make([][]float64, 0, len(texts))
-	var total llm.TokenUsage
 	for start := 0; start < len(texts); start += size {
 		end := min(start+size, len(texts))
 		vecs, tokens, err := c.predict(ctx, model, texts[start:end])
 		if err != nil {
 			return nil, err
 		}
+		// Count each sub-batch as it succeeds, so the tokens already
+		// billed are not lost if a later sub-batch fails.
+		c.addUsage(llm.TokenUsage{PromptTokens: tokens, TotalTokens: tokens})
 		out = append(out, vecs...)
-		total.PromptTokens += tokens
-		total.TotalTokens += tokens
 	}
-	c.addUsage(total)
 	return out, nil
 }
 
@@ -265,9 +264,9 @@ func (c *client) token() string {
 func (c *client) errorMessage(status int, body []byte) string {
 	detail := parseErrorMessage(body)
 	if detail = redact.Message(detail, c.token()); detail == "" {
-		return fmt.Sprintf("vertex: HTTP %d", status)
+		return fmt.Sprintf("HTTP %d", status)
 	}
-	return fmt.Sprintf("vertex: HTTP %d: %s", status, detail)
+	return fmt.Sprintf("HTTP %d: %s", status, detail)
 }
 
 func statusToErr(status int) error {

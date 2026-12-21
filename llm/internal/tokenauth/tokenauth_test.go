@@ -135,3 +135,30 @@ func TestProviderErrorFromCredentialFailure(t *testing.T) {
 		t.Error("non-credential error matched")
 	}
 }
+
+// TestBearerTransportCancelledFetchIsContextError checks that a fetch
+// cut short by the request's context returns the context's error, not
+// a CredentialError, through the full retrying client.
+func TestBearerTransportCancelledFetchIsContextError(t *testing.T) {
+	started := make(chan struct{})
+	src := llm.TokenSourceFunc(func(ctx context.Context) (llm.Token, error) {
+		close(started)
+		<-ctx.Done()
+		return llm.Token{}, errors.New("fetch abandoned")
+	})
+	client := httpclient.New(nil, nil, retryCfg(), 0, 0, httpclient.WithInnerTransport(Transport(src)))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid/", nil)
+	_, err := client.Do(req)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	var ce *httpclient.CredentialError
+	if errors.As(err, &ce) {
+		t.Errorf("err = %v, reported as a credential failure", err)
+	}
+}

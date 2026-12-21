@@ -14,11 +14,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
@@ -276,6 +278,54 @@ func TestEmbedBatchSplitsAndOrders(t *testing.T) {
 	}
 }
 
+func TestEmbedBatchKeepsUsageOfEarlierSubBatches(t *testing.T) {
+	var calls int
+	var mu sync.Mutex
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 3 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"quota exceeded"}}`))
+			return
+		}
+		predictHandler(w, r)
+	}, "gemini-embedding-001", vertex.Extension{})
+
+	_, err := c.EmbedBatch(context.Background(), []string{"a", "b", "c"})
+	if !errors.Is(err, llm.ErrRateLimit) {
+		t.Fatalf("err = %v, want ErrRateLimit", err)
+	}
+	if u := c.Usage(); u.PromptTokens != 6 || u.TotalTokens != 6 {
+		t.Errorf("usage = %+v, want the 6 tokens of the two successful sub-batches", u)
+	}
+}
+
+func TestEmbedErrorMessageNamesProviderOnce(t *testing.T) {
+	for name, body := range map[string]string{
+		"with detail":    `{"error":{"message":"permission denied"}}`,
+		"without detail": `not json`,
+	} {
+		c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(body))
+		}, "text-embedding-005", vertex.Extension{})
+		_, err := c.Embed(context.Background(), "x")
+		if err == nil {
+			t.Fatalf("%s: want error", name)
+		}
+		if got := strings.Count(err.Error(), "vertex"); got != 1 {
+			t.Errorf("%s: error %q names the provider %d times, want 1", name, err, got)
+		}
+		if !strings.Contains(err.Error(), "HTTP 403") {
+			t.Errorf("%s: error %q lacks the status", name, err)
+		}
+	}
+}
+
 func TestEmbedRequiresModel(t *testing.T) {
 	c, _ := newClient(t, predictHandler, "", vertex.Extension{})
 	if _, err := c.Embed(context.Background(), "x"); !errors.Is(err, llm.ErrInvalidRequest) {
@@ -501,5 +551,69 @@ func TestUnsupportedMethods(t *testing.T) {
 	}
 	if _, err := c.EmbedMultimodal(ctx, llm.MultimodalEmbedRequest{}); !errors.Is(err, llm.ErrNotSupported) {
 		t.Errorf("EmbedMultimodal: %v", err)
+	}
+}
+
+// TestRefreshAfterUnauthorised checks that a 401 invalidates the token
+// cache shared by the embed and chat paths, so that the next call, on
+// either path, fetches a new token and succeeds with it.
+func TestRefreshAfterUnauthorised(t *testing.T) {
+	embed := func(c llm.Client) error { _, err := c.Embed(context.Background(), "x"); return err }
+	chat := func(c llm.Client) error {
+		_, err := c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}})
+		return err
+	}
+	for name, calls := range map[string][2]func(llm.Client) error{
+		"embed":           {embed, embed},
+		"chat":            {chat, chat},
+		"embed then chat": {embed, chat},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fetches atomic.Int32
+			src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+				return llm.Token{Value: fmt.Sprintf("fake-token-%d", fetches.Add(1))}, nil
+			})
+			var hits atomic.Int32
+			rec := &recorder{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.add(r)
+				switch {
+				case hits.Add(1) == 1:
+					unauthorised(w, r)
+				case strings.HasSuffix(r.URL.Path, ":predict"):
+					predictHandler(w, r)
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			c, err := vertex.New(llm.Options{
+				Model:       "text-embedding-005",
+				BaseURL:     srv.URL,
+				TokenSource: src,
+				Retry:       llm.RetryConfig{Disabled: true},
+				Extensions:  []llm.ProviderExtension{vertex.Extension{Project: "p", Location: "l"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkVertexAuthError(t, calls[0](c))
+			if err := calls[1](c); err != nil {
+				t.Fatalf("call after refresh: %v", err)
+			}
+			reqs := rec.all()
+			auths := make([]string, 0, len(reqs))
+			for _, r := range reqs {
+				auths = append(auths, r.Auth)
+			}
+			if len(auths) != 2 || auths[0] != "Bearer fake-token-1" || auths[1] != "Bearer fake-token-2" {
+				t.Errorf("Authorization headers = %v, want fake-token-1 then fake-token-2", auths)
+			}
+			if n := fetches.Load(); n != 2 {
+				t.Errorf("token fetches = %d, want 2", n)
+			}
+		})
 	}
 }

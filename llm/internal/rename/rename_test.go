@@ -99,3 +99,72 @@ func TestStreamCancelReportsError(t *testing.T) {
 		t.Error("chunk delivered after cancellation")
 	}
 }
+
+// TestStreamCancelDrainsInner checks that, once cancelled, the forwarder
+// keeps draining the inner stream, so a producer that sends without
+// selecting on a context (as the openai client's does) can still finish
+// and close its connection even with more chunks than its buffer holds.
+func TestStreamCancelDrainsInner(t *testing.T) {
+	const total = 200
+	chunks := make(chan llm.StreamChunk, 64)
+	errs := make(chan error, 1)
+	producerDone := make(chan struct{})
+	go func() {
+		defer close(producerDone)
+		defer close(chunks)
+		defer close(errs)
+		for i := 0; i < total; i++ {
+			chunks <- llm.StreamChunk{Type: llm.ChunkText}
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	out := Stream(ctx, &llm.Stream{Chunks: chunks, Err: errs}, "cloud")
+	if _, err := out.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+
+	<-producerDone // blocks forever if the forwarder stops draining
+	for {
+		if _, err := out.Recv(); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			break
+		}
+	}
+}
+
+// TestStreamErrorAfterBufferedChunks checks that an inner error which
+// arrives whilst chunks are still buffered is delivered only after all
+// of them.
+func TestStreamErrorAfterBufferedChunks(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		chunks := make(chan llm.StreamChunk, 3)
+		errs := make(chan error, 1)
+		for j := 0; j < 3; j++ {
+			chunks <- llm.StreamChunk{Type: llm.ChunkText}
+		}
+		errs <- &llm.ProviderError{Err: llm.ErrProviderError, Provider: "openai"}
+		close(errs) // the openai producer closes Err before Chunks
+		close(chunks)
+
+		out := Stream(context.Background(), &llm.Stream{Chunks: chunks, Err: errs}, "cloud")
+		n := 0
+		var err error
+		for {
+			if _, err = out.Recv(); err != nil {
+				break
+			}
+			n++
+		}
+		if n != 3 {
+			t.Fatalf("iteration %d: %d chunks delivered before the error, want 3", i, n)
+		}
+		var pe *llm.ProviderError
+		if !errors.As(err, &pe) || pe.Provider != "cloud" {
+			t.Fatalf("iteration %d: err = %v, want the renamed provider error", i, err)
+		}
+	}
+}

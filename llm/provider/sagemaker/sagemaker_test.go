@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/provider/openai"
@@ -314,6 +316,28 @@ func TestEmbedErrorStatus(t *testing.T) {
 	}
 }
 
+func TestEmbedErrorMessageNamesProviderOnce(t *testing.T) {
+	for name, body := range map[string]string{
+		"with detail":    `{"message":"input too long"}`,
+		"without detail": `not json`,
+	} {
+		c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(body))
+		}, "m", Extension{})
+		_, err := c.Embed(context.Background(), "x")
+		if err == nil {
+			t.Fatalf("%s: want error", name)
+		}
+		if got := strings.Count(err.Error(), "sagemaker"); got != 1 {
+			t.Errorf("%s: error %q names the provider %d times, want 1", name, err, got)
+		}
+		if !strings.Contains(err.Error(), "HTTP 400") {
+			t.Errorf("%s: error %q lacks the status", name, err)
+		}
+	}
+}
+
 func TestEmbedErrorNamesSageMaker(t *testing.T) {
 	c, _ := newClient(t, unauthorised, "m", Extension{})
 	_, err := c.Embed(context.Background(), "x")
@@ -382,6 +406,38 @@ func TestSigningCredentialErrorNotRetried(t *testing.T) {
 	checkAuthError(t, err)
 	if calls != 1 || hits != 0 {
 		t.Errorf("credential retrievals %d, server hits %d; want 1 and 0", calls, hits)
+	}
+}
+
+// TestSigningCancelledRetrievalIsContextError checks that credential
+// retrieval cut short by the request's context returns the context's
+// error rather than a CredentialError.
+func TestSigningCancelledRetrievalIsContextError(t *testing.T) {
+	started := make(chan struct{})
+	creds := aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		close(started)
+		<-ctx.Done()
+		return aws.Credentials{}, errors.New("retrieval abandoned")
+	})
+	hc := httpclient.New(nil, nil,
+		httpclient.RetryConfig{MaxRetries: 3, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+		0, 0, httpclient.WithInnerTransport(signingTransport(creds, "us-west-2", time.Now)))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.invalid/", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = hc.Do(req)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	var ce *httpclient.CredentialError
+	if errors.As(err, &ce) {
+		t.Errorf("err = %v, reported as a credential failure", err)
 	}
 }
 
@@ -668,5 +724,43 @@ func TestEmbedOpenAIFormatRejectsBadIndices(t *testing.T) {
 		if _, err := c.EmbedBatch(context.Background(), []string{"a", "b"}); !errors.Is(err, llm.ErrProviderError) {
 			t.Errorf("%s: want ErrProviderError, got %v", name, err)
 		}
+	}
+}
+
+// TestChatRefreshAfterUnauthorised checks that a 401 on the bearer path
+// invalidates the cached token, so that the next call asks the AWS
+// credentials provider again and sends a new bearer token.
+func TestChatRefreshAfterUnauthorised(t *testing.T) {
+	var retrievals atomic.Int32
+	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		n := retrievals.Add(1)
+		return aws.Credentials{AccessKeyID: fmt.Sprintf("%s%d", testAccessKey, n), SecretAccessKey: testSecret}, nil
+	})
+	var hits atomic.Int32
+	c, rec := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			unauthorised(w, r)
+			return
+		}
+		chatOK(w, r)
+	}, "m", Extension{Credentials: creds})
+
+	req := llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}
+	_, err := c.Chat(context.Background(), req)
+	checkAuthError(t, err)
+	if _, err := c.Chat(context.Background(), req); err != nil {
+		t.Fatalf("call after refresh: %v", err)
+	}
+
+	reqs := rec.all()
+	if len(reqs) != 2 {
+		t.Fatalf("server saw %d requests, want 2", len(reqs))
+	}
+	first, second := reqs[0].Header.Get("Authorization"), reqs[1].Header.Get("Authorization")
+	if !strings.HasPrefix(second, "Bearer sagemaker-api-key-") || first == second {
+		t.Errorf("bearer tokens = %q then %q, want a new token after the 401", first, second)
+	}
+	if n := retrievals.Load(); n != 2 {
+		t.Errorf("credential retrievals = %d, want 2", n)
 	}
 }

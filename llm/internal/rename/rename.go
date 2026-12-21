@@ -33,16 +33,22 @@ func Error(err error, provider string) error {
 	return &cp
 }
 
-// Stream forwards s, passing errors through Error. If ctx is cancelled
-// whilst a chunk is waiting to be delivered, the returned stream reports
-// ctx.Err() rather than ending as if it were complete.
+// Stream forwards s, passing errors through Error. An error from s is
+// held back until s.Chunks is closed, so every chunk sent before it is
+// delivered first. If ctx is cancelled whilst a chunk is waiting to be
+// delivered, the returned stream reports ctx.Err() rather than ending
+// as if it were complete, and s is drained in the background so that
+// its producer can finish and release its connection.
 func Stream(ctx context.Context, s *llm.Stream, provider string) *llm.Stream {
 	chunks := make(chan llm.StreamChunk)
+	// errs holds at most one error and is written once, after the loop
+	// or on cancellation, so the send never blocks.
 	errs := make(chan error, 1)
 	go func() {
 		defer close(chunks)
 		defer close(errs)
 		in, inErr := s.Chunks, s.Err
+		var pending error
 		for in != nil || inErr != nil {
 			select {
 			case ch, ok := <-in:
@@ -53,10 +59,8 @@ func Stream(ctx context.Context, s *llm.Stream, provider string) *llm.Stream {
 				select {
 				case chunks <- ch:
 				case <-ctx.Done():
-					select {
-					case errs <- ctx.Err():
-					default:
-					}
+					errs <- ctx.Err()
+					go drain(in, inErr)
 					return
 				}
 			case e, ok := <-inErr:
@@ -64,14 +68,25 @@ func Stream(ctx context.Context, s *llm.Stream, provider string) *llm.Stream {
 					inErr = nil
 					continue
 				}
-				if e != nil {
-					select {
-					case errs <- Error(e, provider):
-					default: // one error is enough; the buffer is full
-					}
+				if e != nil && pending == nil { // the first error is enough
+					pending = Error(e, provider)
 				}
 			}
 		}
+		if pending != nil {
+			errs <- pending
+		}
 	}()
 	return &llm.Stream{Chunks: chunks, Err: errs}
+}
+
+// drain discards whatever remains of a stream until its producer closes
+// it. in must not be nil; inErr may be, once it has been closed.
+func drain(in <-chan llm.StreamChunk, inErr <-chan error) {
+	for range in {
+	}
+	if inErr != nil {
+		for range inErr {
+		}
+	}
 }

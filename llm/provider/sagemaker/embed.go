@@ -190,7 +190,7 @@ func errorMessage(status int, body []byte) string {
 		detail = e.MessageUpper
 	}
 	if detail == "" {
-		return fmt.Sprintf("sagemaker: HTTP %d", status)
+		return fmt.Sprintf("HTTP %d", status)
 	}
-	return fmt.Sprintf("sagemaker: HTTP %d: %s", status, detail)
+	return fmt.Sprintf("HTTP %d: %s", status, detail)
 }

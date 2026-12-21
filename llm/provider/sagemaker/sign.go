@@ -35,7 +35,9 @@ type signingRoundTripper struct {
 // that signs each attempt with AWS Signature Version 4 for the
 // "sagemaker" service, so a retry is re-signed with a fresh timestamp
 // and the current credentials. A failure to retrieve credentials is
-// returned as an *httpclient.CredentialError, which is never retried.
+// returned as an *httpclient.CredentialError, which is never retried,
+// unless the request's context has ended, when the context's error is
+// returned instead.
 func signingTransport(creds aws.CredentialsProvider, region string, now func() time.Time) func(http.RoundTripper) http.RoundTripper {
 	return func(inner http.RoundTripper) http.RoundTripper {
 		return &signingRoundTripper{inner: inner, creds: creds, region: region, now: now, signer: v4.NewSigner()}
@@ -47,6 +49,11 @@ func (t *signingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	ctx := req.Context()
 	c, err := t.creds.Retrieve(ctx)
 	if err != nil {
+		// A retrieval cut short by the request's context is reported
+		// as that context's error, not as bad credentials.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, &httpclient.CredentialError{Err: fmt.Errorf("aws credentials: %w", err)}
 	}
 

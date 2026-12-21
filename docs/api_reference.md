@@ -174,7 +174,9 @@ func CachingTokenSource(src TokenSource) TokenSource
 `CachingTokenSource` returns a source that reuses a token until five minutes
 before its `Expiry`, and indefinitely when `Expiry` is zero, until a request
 made with that token receives HTTP 401. Concurrent callers share one fetch,
-and a failed fetch is returned and not cached. A nil argument returns nil, and
+and a caller waiting for it returns its context's error if that context ends
+first. A failed fetch is returned and not cached, so the next caller tries the
+source again. A nil argument returns nil, and
 a source that is already caching is returned unchanged, so wrapping twice is
 harmless.
 

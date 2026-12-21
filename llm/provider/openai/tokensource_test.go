@@ -243,3 +243,45 @@ func TestDecideTokenSourceErrorIsAuthentication(t *testing.T) {
 		t.Errorf("server was hit %d times, want 0", n)
 	}
 }
+
+// TestTokenSourceCancelledFetchMatchesAPIKeyPath checks that a request
+// whose context ends whilst its token is being fetched fails as a
+// cancelled request does with an API key, not as bad credentials.
+func TestTokenSourceCancelledFetchMatchesAPIKeyPath(t *testing.T) {
+	ts := newTokenServer(t)
+	req := llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}
+
+	keyClient, err := New(llm.Options{APIKey: "fake-key", Model: "gpt-4o", BaseURL: ts.URL, Retry: llm.RetryConfig{Disabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, keyErr := keyClient.Chat(cancelled, req)
+
+	started := make(chan struct{})
+	src := llm.TokenSourceFunc(func(ctx context.Context) (llm.Token, error) {
+		close(started)
+		<-ctx.Done()
+		return llm.Token{}, errors.New("fetch abandoned")
+	})
+	tokClient := newTokenClient(t, ts, src)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	_, tokErr := tokClient.Chat(ctx, req)
+
+	for name, err := range map[string]error{"api key": keyErr, "token source": tokErr} {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err = %v, want context.Canceled", name, err)
+		}
+		if errors.Is(err, llm.ErrAuthentication) {
+			t.Errorf("%s: err = %v, reported as an authentication failure", name, err)
+		}
+	}
+	if n := ts.hits.Load(); n != 0 {
+		t.Errorf("server was hit %d times, want 0", n)
+	}
+}

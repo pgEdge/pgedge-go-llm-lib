@@ -27,8 +27,10 @@ type bearerTransport struct {
 // Transport returns a wrapper, for httpclient.WithInnerTransport, that
 // fetches a token from src for each attempt and sends it as a bearer
 // credential on a clone of the request. A 401 response invalidates the
-// token when src supports it, and a failed fetch returns an
-// *httpclient.CredentialError, which is never retried.
+// token when src supports it. A failed fetch returns an
+// *httpclient.CredentialError, which is never retried, unless the
+// request's context has ended, in which case the context's error is
+// returned instead.
 func Transport(src llm.TokenSource) func(http.RoundTripper) http.RoundTripper {
 	return func(inner http.RoundTripper) http.RoundTripper {
 		return &bearerTransport{inner: inner, src: src}
@@ -39,6 +41,12 @@ func Transport(src llm.TokenSource) func(http.RoundTripper) http.RoundTripper {
 func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	tok, err := t.src.Token(req.Context())
 	if err != nil {
+		// A fetch cut short by the request's context is reported as
+		// that context's error, like any other interrupted transport,
+		// rather than as bad credentials.
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, &httpclient.CredentialError{Err: err}
 	}
 	clone := req.Clone(req.Context())
