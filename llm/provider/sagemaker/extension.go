@@ -22,7 +22,8 @@
 // Credentials come from the AWS SDK's default chain
 // (config.LoadDefaultConfig) unless Extension.Credentials is set. The
 // endpoint name and other settings are supplied through Extension in
-// llm.Options.Extensions; Options.APIKey is not used.
+// llm.Options.Extensions. Options.APIKey, Options.APIKeyFile and
+// Options.TokenSource are rejected.
 //
 // ListModels reports only the configured endpoint name, with no
 // capabilities claimed, as the library cannot know what the container

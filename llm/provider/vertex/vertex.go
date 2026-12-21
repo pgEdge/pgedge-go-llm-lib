@@ -47,8 +47,8 @@ func New(opts llm.Options) (llm.Client, error) {
 	if ext == nil || ext.Project == "" || ext.Location == "" {
 		return nil, invalid("vertex.Extension with Project and Location is required in Options.Extensions")
 	}
-	if opts.APIKey != "" {
-		return nil, invalid("Vertex AI takes OAuth tokens only; Options.APIKey is not supported")
+	if opts.APIKey != "" || opts.APIKeyFile != "" {
+		return nil, invalid("Vertex AI takes OAuth tokens only; Options.APIKey and Options.APIKeyFile are not supported")
 	}
 	opts = opts.WithDefaults()
 

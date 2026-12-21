@@ -536,6 +536,8 @@ func TestNewValidation(t *testing.T) {
 		"unknown format": {Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "r", Credentials: creds, EmbeddingFormat: "bert"}}},
 		"encode only":    {Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "r", Credentials: creds, EncodeEmbeddings: enc}}},
 		"decode only":    {Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "r", Credentials: creds, DecodeEmbeddings: dec}}},
+		"token source":   {TokenSource: llm.TokenSourceFunc(func(context.Context) (llm.Token, error) { return llm.Token{}, nil }), Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "r", Credentials: creds}}},
+		"api key file":   {APIKeyFile: "/nonexistent/key", Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Region: "r", Credentials: creds}}},
 		"no region":      {Extensions: []llm.ProviderExtension{Extension{Endpoint: "ep", Credentials: creds}}},
 	}
 	for name, opts := range cases {
@@ -634,18 +636,37 @@ func TestUnsupportedMethods(t *testing.T) {
 }
 
 func TestCallerOpenAIExtensionWins(t *testing.T) {
-	srv, _ := newServer(t, chatOK)
+	srv, rec := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	})
 	c, err := New(llm.Options{
+		Model:   "m",
 		BaseURL: srv.URL,
+		Retry:   llm.RetryConfig{Disabled: true},
 		Extensions: []llm.ProviderExtension{
 			Extension{Endpoint: "ep", Region: "us-west-2", Credentials: staticCreds()},
-			openai.Extension{ResponsesAPI: llm.Bool(false)},
+			openai.Extension{ResponsesAPI: llm.Bool(true)},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}); err != nil {
-		t.Fatal(err)
+	_, _ = c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}})
+	reqs := rec.all()
+	if len(reqs) == 0 || reqs[0].Path != "/endpoints/ep/openai/v1/responses" {
+		t.Fatalf("requests = %+v, want the caller's ResponsesAPI setting to route to /responses", reqs)
+	}
+}
+
+func TestEmbedOpenAIFormatRejectsBadIndices(t *testing.T) {
+	for name, body := range map[string]string{
+		"duplicate":    `{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`,
+		"out of range": `{"data":[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]}`,
+		"negative":     `{"data":[{"index":-1,"embedding":[1]},{"index":0,"embedding":[2]}]}`,
+	} {
+		c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, body) }, "m", Extension{})
+		if _, err := c.EmbedBatch(context.Background(), []string{"a", "b"}); !errors.Is(err, llm.ErrProviderError) {
+			t.Errorf("%s: want ErrProviderError, got %v", name, err)
+		}
 	}
 }

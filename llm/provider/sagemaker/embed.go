@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
 	"github.com/pgEdge/pgedge-go-llm-lib/llm/internal/httpclient"
@@ -149,10 +148,16 @@ func (c *client) decode(body []byte) ([][]float64, llm.TokenUsage, error) {
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, llm.TokenUsage{}, err
 	}
-	sort.SliceStable(r.Data, func(i, j int) bool { return r.Data[i].Index < r.Data[j].Index })
+	// Place each embedding by its index; an index that repeats or falls
+	// outside the response would otherwise misalign vectors and texts.
 	vecs := make([][]float64, len(r.Data))
-	for i, d := range r.Data {
-		vecs[i] = d.Embedding
+	seen := make([]bool, len(r.Data))
+	for _, d := range r.Data {
+		if d.Index < 0 || d.Index >= len(r.Data) || seen[d.Index] {
+			return nil, llm.TokenUsage{}, fmt.Errorf("invalid or duplicate embedding index %d", d.Index)
+		}
+		seen[d.Index] = true
+		vecs[d.Index] = d.Embedding
 	}
 	return vecs, llm.TokenUsage{PromptTokens: r.Usage.PromptTokens, TotalTokens: r.Usage.TotalTokens}, nil
 }

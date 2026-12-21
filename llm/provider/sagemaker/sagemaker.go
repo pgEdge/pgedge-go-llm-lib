@@ -67,8 +67,11 @@ func New(opts llm.Options) (llm.Client, error) {
 	if ext == nil || ext.Endpoint == "" {
 		return nil, invalid("sagemaker.Extension with Endpoint is required in Options.Extensions")
 	}
-	if opts.APIKey != "" {
-		return nil, invalid("SageMaker uses AWS credentials; Options.APIKey is not supported")
+	if opts.APIKey != "" || opts.APIKeyFile != "" {
+		return nil, invalid("SageMaker uses AWS credentials; Options.APIKey and Options.APIKeyFile are not supported")
+	}
+	if opts.TokenSource != nil {
+		return nil, invalid(providerName + " does not support TokenSource")
 	}
 	if (ext.EncodeEmbeddings == nil) != (ext.DecodeEmbeddings == nil) {
 		return nil, invalid("EncodeEmbeddings and DecodeEmbeddings must be set together")
@@ -124,7 +127,6 @@ func New(opts llm.Options) (llm.Client, error) {
 	inner := opts
 	inner.BaseURL = host + chatPath + "/openai/v1"
 	inner.APIKey = ""
-	inner.APIKeyFile = ""
 	inner.TokenSource = src
 	// SageMaker's OpenAI-compatible route serves chat/completions only,
 	// so openai must never reroute to /v1/responses. A caller's own

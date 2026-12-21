@@ -40,16 +40,20 @@ type client struct {
 func (c *client) Provider() string { return providerName }
 func (c *client) Model() string    { return c.opts.Model }
 
+// Usage reports the tokens used by embeddings and chat together.
 func (c *client) Usage() llm.TokenUsage {
 	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
-	return c.usage
+	u := c.usage
+	c.usageMu.Unlock()
+	u.Add(c.chat.Usage())
+	return u
 }
 
 func (c *client) ResetUsage() {
 	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
 	c.usage = llm.TokenUsage{}
+	c.usageMu.Unlock()
+	c.chat.ResetUsage()
 }
 
 func (c *client) addUsage(u llm.TokenUsage) {

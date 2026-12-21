@@ -154,6 +154,41 @@ func TestNewRejectsAPIKey(t *testing.T) {
 	}
 }
 
+func TestNewRejectsAPIKeyFile(t *testing.T) {
+	_, err := vertex.New(llm.Options{
+		APIKeyFile:  "/nonexistent/key",
+		TokenSource: fakeSource{},
+		Extensions:  []llm.ProviderExtension{vertex.Extension{Project: "p", Location: "l"}},
+	})
+	if !errors.Is(err, llm.ErrInvalidRequest) {
+		t.Fatalf("want ErrInvalidRequest, got %v", err)
+	}
+}
+
+func TestUsageIncludesChat(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":predict") {
+			predictHandler(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}, "text-embedding-005", vertex.Extension{})
+	if _, err := c.Embed(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Chat(context.Background(), llm.ChatRequest{Messages: []llm.Message{llm.UserText("hi")}}); err != nil {
+		t.Fatal(err)
+	}
+	if u := c.Usage(); u.PromptTokens != 4 || u.TotalTokens != 5 {
+		t.Errorf("usage = %+v, want embedding (3) and chat (1 prompt, 2 total) together", u)
+	}
+	c.ResetUsage()
+	if u := c.Usage(); u != (llm.TokenUsage{}) {
+		t.Errorf("after ResetUsage usage = %+v", u)
+	}
+}
+
 func TestEmbedRequestShape(t *testing.T) {
 	c, rec := newClient(t, predictHandler, "text-embedding-005", vertex.Extension{})
 	if _, err := c.Embed(context.Background(), "hello"); err != nil {
