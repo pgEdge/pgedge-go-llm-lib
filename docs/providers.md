@@ -1,7 +1,8 @@
 # Providers
 
-pgEdge Go LLM Library supports six LLM providers (Anthropic,
-OpenAI, Gemini, Ollama, Voyage, and TypeSafe). Each provider registers
+pgEdge Go LLM Library supports eight LLM providers (Anthropic,
+OpenAI, Gemini, Ollama, Voyage, TypeSafe, Vertex AI, and SageMaker), and
+reaches Azure OpenAI through the OpenAI provider. Each provider registers
 itself automatically when you import the provider package.
 
 ## Anthropic
@@ -346,6 +347,256 @@ TypeSafe uses bearer-token auth.
 returns the names the API reports, and every one carries the
 `ModelCapabilityDecisions` capability. The model descriptions the API
 returns are not included, because `llm.ModelInfo` has no field for them.
+
+## Azure OpenAI and AI Foundry
+
+Azure OpenAI and Azure AI Foundry have no provider of their own. You use the
+`openai` provider with `BaseURL` set to the resource's v1 endpoint,
+`https://<resource>.openai.azure.com/openai/v1`, and set `Model` to the
+deployment name. The provider holds no list of model names, so a deployment
+name works wherever a model name would.
+
+The following example authenticates with an API key:
+
+```go
+client, err := llm.NewClient("openai", llm.Options{
+    APIKey:  os.Getenv("AZURE_OPENAI_API_KEY"),
+    BaseURL: "https://my-resource.openai.azure.com/openai/v1",
+    Model:   "my-deployment",
+})
+```
+
+The provider sends the key as `Authorization: Bearer`, as it does for OpenAI.
+Whether a live Azure resource accepts the key that way has not been verified;
+the library's tests run against a fake server only.
+
+The following example authenticates with Microsoft Entra ID. The
+`azure.NewTokenSource` function requests the
+`https://cognitiveservices.azure.com/.default` scope, and a nil credential
+selects `azidentity.NewDefaultAzureCredential`, which tries environment
+variables, workload identity, managed identity and the Azure CLI in turn:
+
+```go
+src, err := azure.NewTokenSource(nil)
+if err != nil {
+    log.Fatal(err)
+}
+client, err := llm.NewClient("openai", llm.Options{
+    BaseURL:     "https://my-resource.openai.azure.com/openai/v1",
+    Model:       "my-deployment",
+    TokenSource: src,
+})
+```
+
+To use a specific credential, pass any `azcore.TokenCredential`, such as
+`azidentity.NewManagedIdentityCredential`, in place of nil. The `openai`
+provider fetches the token for each request attempt, so a retry after a long
+back-off never sends an expired token. Setting both `APIKey` (or `APIKeyFile`)
+and `TokenSource` returns `ErrInvalidRequest` when the client is created.
+
+The provider chooses between the Chat Completions and Responses endpoints
+from the errors the service returns. To pin the choice for a deployment, set
+`openai.Extension{ResponsesAPI: llm.Bool(true)}` or `llm.Bool(false)` in
+`Options.Extensions`, as described in [OpenAI](#openai).
+
+## Google Vertex AI
+
+The `vertex` provider connects to Vertex AI in your Google Cloud project. It
+supports chat, streaming and text embeddings; reranking, decision models and
+multimodal embeddings return `llm.ErrNotSupported`.
+
+The following example creates a client. `Project` and `Location` are
+required, and the library does not guess a location. A location of `global`
+uses `https://aiplatform.googleapis.com`; any other uses
+`https://<location>-aiplatform.googleapis.com`:
+
+```go
+client, err := llm.NewClient("vertex", llm.Options{
+    Model: "google/gemini-2.5-flash",
+    Extensions: []llm.ProviderExtension{
+        vertex.Extension{Project: "my-project", Location: "us-central1"},
+    },
+})
+```
+
+The `vertex.Extension` type has the following fields:
+
+| Field                  | Description                                   |
+|------------------------|-----------------------------------------------|
+| `Project`              | The Google Cloud project ID (required).       |
+| `Location`             | The Vertex AI region or `global` (required).  |
+| `TaskType`             | The embedding task type, such as `RETRIEVAL_DOCUMENT`. Empty omits it. |
+| `OutputDimensionality` | A smaller embedding size. Zero omits it.      |
+| `AutoTruncate`         | A `*bool` controlling truncation of long input. Nil keeps the service default. |
+
+### Vertex Authentication
+
+Vertex AI accepts OAuth 2.0 bearer tokens only. Setting `Options.APIKey` or
+`Options.APIKeyFile` returns `ErrInvalidRequest`. When `Options.TokenSource`
+is nil, the provider resolves Application Default Credentials with the
+`https://www.googleapis.com/auth/cloud-platform` scope when the client is
+created, and a failure there is an `ErrAuthentication` error. To supply your
+own credentials, set `Options.TokenSource`, using `google.NewTokenSource` from
+`llm/auth/google` (Application Default Credentials) or `google.FromOAuth2` to
+adapt an existing `oauth2.TokenSource`:
+
+```go
+src, err := google.NewTokenSource(ctx)
+if err != nil {
+    log.Fatal(err)
+}
+client, err := llm.NewClient("vertex", llm.Options{
+    Model:       "google/gemini-2.5-flash",
+    TokenSource: src,
+    Extensions: []llm.ProviderExtension{
+        vertex.Extension{Project: "my-project", Location: "global"},
+    },
+})
+```
+
+### Vertex Chat
+
+Chat and streaming use Vertex AI's OpenAI-compatible endpoint through an
+internal `openai` client. Model names pass through exactly as given, and
+Vertex expects the publisher prefix, as in `google/gemini-2.5-flash`. Chat
+always uses Chat Completions and is never rerouted to the Responses API,
+unless you pass your own `openai.Extension` in `Options.Extensions`. Your
+other options (retry, timeouts, headers, `HTTPClient` and `Logger`) apply to
+chat as they do for every provider.
+
+### Vertex Embeddings
+
+Embeddings use the native `:predict` method, with `Options.Model` naming the
+model. The following table describes the supported embedding models:
+
+| Model                             | Dimensions | Input tokens | Batch size |
+|-----------------------------------|------------|--------------|------------|
+| `gemini-embedding-001`            | 3072       | 2048         | 1          |
+| `gemini-embedding-2`              | 3072       | 8192         | 5          |
+| `text-embedding-005`              | 768        | 2048         | 5          |
+| `text-multilingual-embedding-002` | 768        | 2048         | 5          |
+
+`EmbedBatch` splits a larger batch into requests of the batch size shown and
+returns the vectors in order. `ListModels` and `ListModelsWithMetadata`
+report these four embedding models; chat model discovery is not offered.
+`Ping` checks the credentials by fetching an access token, and does not call
+the model service, so it does not show that the project, location or model
+can be used.
+
+## Amazon SageMaker
+
+The `sagemaker` provider connects to a SageMaker AI real-time endpoint in
+your AWS account. It supports chat, streaming and text embeddings; reranking,
+decision models and multimodal embeddings return `llm.ErrNotSupported`.
+
+The following example creates a client. `Endpoint` is required. `Region`
+is optional, and when it is empty the provider uses the region from
+`AWS_REGION` or the shared AWS config file, and fails if neither is set:
+
+```go
+client, err := llm.NewClient("sagemaker", llm.Options{
+    Model: "my-model",
+    Extensions: []llm.ProviderExtension{
+        sagemaker.Extension{Endpoint: "my-endpoint", Region: "us-east-1"},
+    },
+})
+```
+
+The `sagemaker.Extension` type has the following fields:
+
+| Field                | Description                                      |
+|----------------------|--------------------------------------------------|
+| `Endpoint`           | The endpoint name (required).                    |
+| `Region`             | The AWS region; empty uses the AWS configuration. |
+| `InferenceComponent` | An inference component on the endpoint. |
+| `EmbeddingFormat`    | `"openai"` (the default) or `"tei"`.             |
+| `EncodeEmbeddings`   | A function building a custom embedding request body. |
+| `DecodeEmbeddings`   | A function parsing a custom embedding response.  |
+| `Credentials`        | An `aws.CredentialsProvider` replacing the default chain. |
+
+`EncodeEmbeddings` and `DecodeEmbeddings` must be set together, or neither.
+Setting `Options.APIKey`, `Options.APIKeyFile` or `Options.TokenSource`
+returns `ErrInvalidRequest`.
+
+### SageMaker Authentication
+
+Credentials come from the AWS SDK's default chain (environment variables, the
+shared config file, SSO, instance and task roles, web identity), loaded when
+the client is created. A failure is an `ErrAuthentication` error. Set
+`Extension.Credentials` to supply your own provider instead; the provider
+calls it on every request attempt, so wrap anything costly in
+`aws.NewCredentialsCache`. The following example does so:
+
+```go
+creds := aws.NewCredentialsCache(
+    credentials.NewStaticCredentialsProvider(
+        os.Getenv("AWS_ACCESS_KEY_ID"),
+        os.Getenv("AWS_SECRET_ACCESS_KEY"),
+        os.Getenv("AWS_SESSION_TOKEN"),
+    ),
+)
+client, err := llm.NewClient("sagemaker", llm.Options{
+    Model: "my-model",
+    Extensions: []llm.ProviderExtension{
+        sagemaker.Extension{
+            Endpoint:    "my-endpoint",
+            Region:      "us-east-1",
+            Credentials: creds,
+        },
+    },
+})
+```
+
+When both `Credentials` and `Region` are set, the provider does not load the
+AWS configuration at all, which suits clients built for every request.
+
+The IAM identity needs `sagemaker:InvokeEndpoint` for embeddings, and
+`sagemaker:CallWithBearerToken` (resource `*`) in addition for chat.
+
+### SageMaker Embeddings
+
+Embeddings are sent to the endpoint's `/invocations` route (the
+`InvokeEndpoint` operation), signed with AWS Signature Version 4 on every
+attempt, so a retry is signed with a fresh timestamp. The following table
+describes the built-in formats:
+
+| Format     | Request body                                | Response                          |
+|------------|---------------------------------------------|-----------------------------------|
+| `"openai"` | `{"model": ..., "input": [...]}`            | `{"data": [{"index": i, "embedding": [...]}], "usage": {...}}` |
+| `"tei"`    | `{"inputs": [...]}`                         | `[[...], ...]`                    |
+
+The `"openai"` format includes `model` only when `Options.Model` is set. For
+a container that speaks neither, set `EncodeEmbeddings` and
+`DecodeEmbeddings`. The whole batch goes in one request, and SageMaker caps a
+payload at 6 MB; the library does not split a batch, so keep batches below
+that size yourself.
+
+### SageMaker Chat
+
+Chat and streaming use the endpoint's OpenAI-compatible route,
+`/endpoints/<endpoint>/openai/v1`, or the same route under
+`/inference-components/<component>/` when `InferenceComponent` is set. The
+container must implement `/v1/chat/completions`, as the vLLM and SGLang deep
+learning containers do. Chat always uses Chat Completions and is never
+rerouted to the Responses API, unless you pass your own `openai.Extension`.
+
+The route authenticates with a SageMaker bearer token, which the library
+generates locally from your AWS credentials. It follows the `generate_token`
+function in the SageMaker Python SDK: a presigned
+`CallWithBearerToken` request, encoded with the `sagemaker-api-key-` prefix.
+The one difference is the lifetime. The token is valid for 12 hours, as in
+the Python SDK, but never longer than the AWS credentials that signed it, and
+the library refreshes it five minutes before it expires.
+
+The bearer token has not been verified against a live SageMaker endpoint. The
+unit tests check the token's layout against fixed credentials and a fixed
+clock, but they cannot show that AWS accepts it.
+
+`ListModels` and `ListModelsWithMetadata` return only the configured endpoint
+name, with no capabilities, because the library cannot know what the
+container serves. `Ping` checks the credentials by retrieving the AWS
+credentials and signing a token, and does not call the model service, so it
+does not show that the endpoint can be reached.
 
 ## Custom Base URLs
 

@@ -377,7 +377,7 @@ func (c *client) chatResponses(ctx context.Context, req llm.ChatRequest, extra m
 	status, respBody, err := httpclient.DoJSON(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/responses", c.headers(), wire, &raw)
 	if err != nil && status == 0 {
-		return nil, nil, err
+		return nil, nil, sendErr(err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, body.rejection(status, respBody), nil
@@ -485,7 +485,7 @@ func (c *client) chatStreamResponses(ctx context.Context, req llm.ChatRequest, e
 	resp, err := httpclient.DoSSERequest(ctx, c.httpClient, http.MethodPost,
 		c.baseURL+"/responses", c.headers(), wire)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sendErr(err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

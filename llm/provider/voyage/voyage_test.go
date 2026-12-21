@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pgEdge/pgedge-go-llm-lib/llm"
@@ -663,5 +664,18 @@ func TestDecideUnsupported(t *testing.T) {
 	_, err := c.Decide(context.Background(), llm.DecisionRequest{})
 	if !errors.Is(err, llm.ErrNotSupported) {
 		t.Fatalf("expected ErrNotSupported, got %v", err)
+	}
+}
+
+func TestNewRejectsTokenSource(t *testing.T) {
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		return llm.Token{Value: "tok"}, nil
+	})
+	_, err := voyage.New(llm.Options{TokenSource: src, Model: "m"})
+	if !errors.Is(err, llm.ErrInvalidRequest) {
+		t.Fatalf("err = %v, want ErrInvalidRequest", err)
+	}
+	if want := "voyage does not support TokenSource"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want it to contain %q", err, want)
 	}
 }

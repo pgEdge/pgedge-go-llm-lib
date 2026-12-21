@@ -305,7 +305,7 @@ func TestDecisionModelCapability(t *testing.T) {
 
 func TestMapError422(t *testing.T) {
 	c := &client{apiKey: "sk-test-not-real"}
-	if err := c.mapError(422, []byte(`{"error":{"message":"bad"}}`)); !errors.Is(err, llm.ErrInvalidRequest) {
+	if err := c.mapError(context.Background(), 422, []byte(`{"error":{"message":"bad"}}`)); !errors.Is(err, llm.ErrInvalidRequest) {
 		t.Fatalf("422: err = %v", err)
 	}
 }

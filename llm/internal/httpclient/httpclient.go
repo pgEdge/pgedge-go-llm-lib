@@ -142,6 +142,20 @@ func (t *HeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.inner.RoundTrip(clone)
 }
 
+// config holds the optional settings applied by New.
+type config struct {
+	wrapInner func(http.RoundTripper) http.RoundTripper
+}
+
+// Option customises the client built by New.
+type Option func(*config)
+
+// WithInnerTransport wraps the base transport with wrap, below the retry
+// layer, so wrap runs once per attempt rather than once per request.
+func WithInnerTransport(wrap func(http.RoundTripper) http.RoundTripper) Option {
+	return func(c *config) { c.wrapInner = wrap }
+}
+
 // New creates an *http.Client. If base is non-nil, its Transport
 // becomes the inner of the new transport stack. Otherwise
 // http.DefaultTransport is used as the inner. The retry middleware
@@ -158,10 +172,20 @@ func (t *HeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // applies DefaultMaxResponseBytes. Reading past the cap fails with an
 // error. Redirects are refused unless base sets its own CheckRedirect.
 //
+// Options such as WithInnerTransport adjust the stack.
+//
 // New does not mutate base — it returns a copy.
-func New(base *http.Client, headers map[string]string, retry RetryConfig, timeout time.Duration, maxResponse int64) *http.Client {
+func New(base *http.Client, headers map[string]string, retry RetryConfig, timeout time.Duration, maxResponse int64, opts ...Option) *http.Client {
+	var cfg config
+	for _, o := range opts {
+		o(&cfg)
+	}
 	out := copyClient(base)
-	out.Transport = buildTransport(baseTransport(base), headers, retry, maxResponse)
+	inner := baseTransport(base)
+	if cfg.wrapInner != nil {
+		inner = cfg.wrapInner(inner)
+	}
+	out.Transport = buildTransport(inner, headers, retry, maxResponse)
 	if out.CheckRedirect == nil {
 		out.CheckRedirect = refuseRedirect
 	}

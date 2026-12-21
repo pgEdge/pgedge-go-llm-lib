@@ -10,6 +10,7 @@
 package openai
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -21,7 +22,7 @@ import (
 // use, maps to ErrNotFound rather than the ErrProviderError catch-all,
 // and keeps its status code.
 func TestStatusNotFoundMapsToErrNotFound(t *testing.T) {
-	err := (&client{}).mapError(http.StatusNotFound, []byte(`{"error":{"message":"The model example-model does not exist","type":"invalid_request_error"}}`))
+	err := (&client{}).mapError(context.Background(), http.StatusNotFound, []byte(`{"error":{"message":"The model example-model does not exist","type":"invalid_request_error"}}`))
 	if !errors.Is(err, llm.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}

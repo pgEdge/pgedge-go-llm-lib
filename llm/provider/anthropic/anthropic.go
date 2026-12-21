@@ -57,6 +57,13 @@ type client struct {
 
 // New creates a new Anthropic client.
 func New(opts llm.Options) (llm.Client, error) {
+	if opts.TokenSource != nil {
+		return nil, &llm.ProviderError{
+			Err:      llm.ErrInvalidRequest,
+			Provider: providerName,
+			Message:  providerName + " does not support TokenSource",
+		}
+	}
 	opts = opts.WithDefaults()
 
 	baseURL := opts.BaseURL

@@ -4,9 +4,12 @@
 [![CI - Docs](https://github.com/pgEdge/pgedge-go-llm-lib/actions/workflows/ci-docs.yml/badge.svg)](https://github.com/pgEdge/pgedge-go-llm-lib/actions/workflows/ci-docs.yml)
 
 pgEdge Go LLM Library is a unified Go interface for Anthropic, OpenAI,
-Gemini, Ollama, Voyage, and TypeSafe. It includes an HTTP proxy package, production-grade
-retry with exponential back-off, per-request timeouts, observability
-hooks, and zero external dependencies.
+Gemini, Ollama, Voyage, TypeSafe, Google Vertex AI and Amazon SageMaker, and
+for Azure OpenAI through the OpenAI provider. It includes an HTTP proxy
+package, production-grade retry with exponential back-off, per-request
+timeouts and observability hooks. The core package and the original providers
+use only the Go standard library; the Azure, Vertex AI and SageMaker
+integrations link those clouds' SDKs, and only when you import them.
 
 ## Table of Contents
 
@@ -17,6 +20,7 @@ hooks, and zero external dependencies.
 - [Tools](#tools)
 - [Multimodal Images](#multimodal-images)
 - [Provider Extensions](#provider-extensions)
+- [Cloud-hosted Models](#cloud-hosted-models)
 - [Errors and Retries](#errors-and-retries)
 - [Discovery](#discovery)
 - [HTTP Proxy](#http-proxy)
@@ -67,7 +71,7 @@ func main() {
 }
 ```
 
-Import all six providers at once with `_ "github.com/pgEdge/pgedge-go-llm-lib/llm/all"`,
+Import all eight providers at once with `_ "github.com/pgEdge/pgedge-go-llm-lib/llm/all"`,
 or import individual provider packages to keep binary size small:
 
 ```go
@@ -86,6 +90,7 @@ import (
 | Field            | Type                | Description |
 |------------------|---------------------|-------------|
 | `APIKey`         | `string`            | Provider API key. |
+| `TokenSource`    | `llm.TokenSource`   | Bearer tokens in place of `APIKey`, for credentials that expire. Accepted by `openai` and `vertex` only; every other provider rejects it. See [Cloud-hosted Models](#cloud-hosted-models). |
 | `Model`          | `string`            | Model name or ID. |
 | `BaseURL`        | `string`            | Override the API endpoint (proxy gateway, LM Studio, etc.). Validated at construction. |
 | `CustomHeaders`  | `map[string]string` | Headers injected into every upstream request (tracing IDs, gateway tokens). |
@@ -458,6 +463,114 @@ vec, _ := client.Embed(ctx, longText) // num_ctx=8192 on the wire
 `EmbedContextLength: 0` (the zero value) omits `num_ctx` from the
 request body and Ollama uses the model's compiled default.
 
+## Cloud-hosted Models
+
+The library can reach chat and embedding models hosted in your own Azure,
+Google Cloud and AWS accounts. These services use expiring credentials, so
+`llm.Options.TokenSource` supplies a fresh bearer token for each request
+attempt in place of a static `APIKey`. Only the `openai` and `vertex`
+providers accept `TokenSource`; the others (`anthropic`, `gemini`, `ollama`,
+`typesafe`, `voyage` and `sagemaker`) reject it with
+`"<provider> does not support TokenSource"`. The `llm/auth/azure` and
+`llm/auth/google` packages build token sources from the clouds' own SDKs,
+and you can write your own with `llm.TokenSourceFunc`. `llm.CachingTokenSource`
+reuses a token until five minutes before it expires; the providers apply it
+for you.
+
+These are the integrations that link a cloud SDK, so they are the only
+packages that add third-party dependencies to your binary. The core `llm`
+package and the other providers do not.
+
+None of this has been checked against a live cloud service yet. Two parts in
+particular are unverified: Azure OpenAI with an API key, and the SageMaker
+bearer token. Both are covered by unit tests against fake servers only; the
+sections below say so again where each is described.
+
+### Azure OpenAI and AI Foundry
+
+Azure needs no provider of its own: use the `openai` provider with the
+resource's v1 base URL, and set `Model` to the deployment name. The following
+example uses an API key:
+
+```go
+client, err := llm.NewClient("openai", llm.Options{
+    APIKey:  os.Getenv("AZURE_OPENAI_API_KEY"),
+    BaseURL: "https://my-resource.openai.azure.com/openai/v1",
+    Model:   "my-deployment",
+})
+```
+
+The library sends the key as `Authorization: Bearer`, as it does for OpenAI;
+whether a live Azure resource accepts that has not been verified. For Microsoft Entra ID, pass a token source
+instead. Passing a nil credential uses `azidentity.NewDefaultAzureCredential`
+(environment, workload identity, managed identity, Azure CLI and so on):
+
+```go
+src, err := azure.NewTokenSource(nil)
+if err != nil {
+    log.Fatal(err)
+}
+client, err := llm.NewClient("openai", llm.Options{
+    BaseURL:     "https://my-resource.openai.azure.com/openai/v1",
+    Model:       "my-deployment",
+    TokenSource: src,
+})
+```
+
+Setting both `APIKey` and `TokenSource` is an `ErrInvalidRequest`. To pin the
+endpoint a deployment uses, pass `openai.Extension{ResponsesAPI: llm.Bool(true)}`
+(or `llm.Bool(false)` for Chat Completions) in `Options.Extensions`.
+
+### Google Vertex AI
+
+The `vertex` provider takes the project and location from `vertex.Extension`
+and resolves Application Default Credentials when the client is created. Chat
+model names carry the publisher prefix:
+
+```go
+client, err := llm.NewClient("vertex", llm.Options{
+    Model: "google/gemini-2.5-flash",
+    Extensions: []llm.ProviderExtension{
+        vertex.Extension{Project: "my-project", Location: "us-central1"},
+    },
+})
+```
+
+Embeddings use the native `:predict` API; set `Model` to `gemini-embedding-001`,
+`gemini-embedding-2`, `text-embedding-005` or `text-multilingual-embedding-002`.
+Chat model discovery is not offered.
+
+### Amazon SageMaker
+
+The `sagemaker` provider reaches a real-time endpoint using the AWS SDK's
+default credential chain:
+
+```go
+client, err := llm.NewClient("sagemaker", llm.Options{
+    Model: "my-model",
+    Extensions: []llm.ProviderExtension{
+        sagemaker.Extension{Endpoint: "my-endpoint", Region: "us-east-1"},
+    },
+})
+```
+
+Chat needs an endpoint whose container serves `/v1/chat/completions`, such as
+the vLLM or SGLang deep learning containers, and an IAM policy allowing
+`sagemaker:CallWithBearerToken` (resource `*`) and `sagemaker:InvokeEndpoint`.
+Embeddings go through `InvokeEndpoint`. See
+[Providers](docs/providers.md#amazon-sagemaker) for the details.
+
+### Clients Built per Request
+
+The HTTP proxy builds a new client for every request, so credential discovery
+would otherwise run each time. Pass prebuilt credentials in the proxy's
+`Options`: a `TokenSource` from `google.NewTokenSource` for `vertex`, and
+`sagemaker.Extension{Credentials: ..., Region: ...}` (with the credentials
+wrapped in `aws.NewCredentialsCache`) for `sagemaker`. The proxy wraps each
+provider's `TokenSource` in `llm.CachingTokenSource` once, so the cached token
+lasts as long as the proxy does. Callers that create clients per request
+should do the same.
+
 ## Errors and Retries
 
 ```go
@@ -663,23 +776,27 @@ proxy.Config{
 
 ## Supported Providers
 
-| Feature               | Anthropic | OpenAI | Gemini | Ollama | Voyage | TypeSafe |
-|-----------------------|-----------|--------|--------|--------|--------|----------|
-| Chat                  | Yes       | Yes    | Yes    | Yes    | No     | No       |
-| Streaming             | Yes       | Yes    | Yes    | Yes    | No     | No       |
-| Embeddings            | No        | Yes    | Yes    | Yes    | Yes    | No       |
-| Multimodal Embeddings | No        | No     | No     | No     | Yes    | No       |
-| Reranking             | No        | No     | No     | No     | Yes    | No       |
-| Decision Models       | No        | Yes    | No     | No     | No     | Yes      |
-| Tool Calling          | Yes       | Yes    | Yes    | Yes*   | No     | No       |
-| Multimodal Images     | Yes       | Yes    | Yes    | No†    | (via multimodal embed) | No       |
-| JSON Mode             | Yes       | Yes    | Yes    | Yes    | No     | No       |
-| Prompt Caching        | Yes       | No     | No     | No     | No     | No       |
-| Token Tracking        | Yes       | Yes    | Yes    | Yes    | Yes    | Yes      |
+The following table shows the features each provider supports:
+
+| Feature               | Anthropic | OpenAI | Gemini | Ollama | Voyage | TypeSafe | Vertex AI | SageMaker |
+|-----------------------|-----------|--------|--------|--------|--------|----------|-----------|-----------|
+| Chat                  | Yes       | Yes    | Yes    | Yes    | No     | No       | Yes | Yes |
+| Streaming             | Yes       | Yes    | Yes    | Yes    | No     | No       | Yes | Yes |
+| Embeddings            | No        | Yes    | Yes    | Yes    | Yes    | No       | Yes | Yes |
+| Multimodal Embeddings | No        | No     | No     | No     | Yes    | No       | No | No |
+| Reranking             | No        | No     | No     | No     | Yes    | No       | No | No |
+| Decision Models       | No        | Yes    | No     | No     | No     | Yes      | No | No |
+| Tool Calling          | Yes       | Yes    | Yes    | Yes*   | No     | No       | Yes§ | Yes§ |
+| Multimodal Images     | Yes       | Yes    | Yes    | No†    | (via multimodal embed) | No       | Yes§ | Yes§ |
+| JSON Mode             | Yes       | Yes    | Yes    | Yes    | No     | No       | Yes§ | Yes§ |
+| Prompt Caching        | Yes       | No     | No     | No     | No     | No       | No | No |
+| Token Tracking        | Yes       | Yes    | Yes    | Yes    | Yes    | Yes      | Yes | Yes |
 
 \* Ollama tool calling is implemented via text-based parsing; results vary by model.  
 † Ollama rejects URL images; inline base64 may work with vision-capable models.  
-‡ Request is rejected with `llm.ErrNotSupported`. Extract document text yourself before calling.
+‡ Request is rejected with `llm.ErrNotSupported`. Extract document text yourself before calling.  
+§ Through the OpenAI-compatible chat route, so it depends on the model or container behind it.  
+Azure OpenAI uses the OpenAI column, with `BaseURL` set to the resource.
 
 ## Documentation
 

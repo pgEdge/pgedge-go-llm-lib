@@ -2005,3 +2005,16 @@ func TestChatStreamOversizedIsAnError(t *testing.T) {
 		})
 	}
 }
+
+func TestNewRejectsTokenSource(t *testing.T) {
+	src := llm.TokenSourceFunc(func(context.Context) (llm.Token, error) {
+		return llm.Token{Value: "tok"}, nil
+	})
+	_, err := New(llm.Options{TokenSource: src, Model: "m"})
+	if !errors.Is(err, llm.ErrInvalidRequest) {
+		t.Fatalf("err = %v, want ErrInvalidRequest", err)
+	}
+	if want := providerName + " does not support TokenSource"; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %q, want it to contain %q", err, want)
+	}
+}

@@ -79,7 +79,8 @@ import (
 ```
 
 You can also import only the providers you need to reduce the
-compiled binary size:
+compiled binary size. The `vertex` and `sagemaker` providers link the
+Google and AWS SDKs, so `llm/all` adds them to your binary:
 
 ```go
 import (

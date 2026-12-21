@@ -104,6 +104,7 @@ override them per-request.
 ```go
 type Options struct {
     APIKey        string
+    TokenSource   TokenSource
     Model         string
     BaseURL       string
     CustomHeaders map[string]string
@@ -124,6 +125,7 @@ type Options struct {
 | Field            | Default     | Description |
 |------------------|-------------|-------------|
 | `APIKey`         | —           | Provider API key. |
+| `TokenSource`    | none        | Supplies bearer tokens in place of `APIKey`, for credentials that expire; see [TokenSource](#tokensource). Only `openai` and `vertex` accept it. |
 | `Model`          | —           | Model name or ID. |
 | `BaseURL`        | per-provider| Override the API endpoint. Validated at construction. |
 | `CustomHeaders`  | —           | Headers injected into every request. |
@@ -147,6 +149,68 @@ Helper constructors: `llm.Int(n int) *int` and
 `llm.Float(f float64) *float64`.
 
 ---
+
+## TokenSource
+
+The `TokenSource` interface supplies bearer tokens for providers whose
+credentials expire. Set it in `Options.TokenSource` in place of `APIKey`:
+
+```go
+type Token struct {
+    Value  string
+    Expiry time.Time // zero: no known expiry
+}
+
+type TokenSource interface {
+    Token(ctx context.Context) (Token, error)
+}
+
+type TokenSourceFunc func(ctx context.Context) (Token, error)
+
+func CachingTokenSource(src TokenSource) TokenSource
+```
+
+`TokenSourceFunc` adapts a function to the interface.
+`CachingTokenSource` returns a source that reuses a token until five minutes
+before its `Expiry`, and indefinitely when `Expiry` is zero, until a request
+made with that token receives HTTP 401; the 401 is also passed on to the
+wrapped source when it has an `Invalidate(stale string)` method, so a source
+with a cache of its own can drop it too. Concurrent callers share one fetch,
+and any caller, including the one that started the fetch, returns its
+context's error if that context ends first. The fetch runs on until the source
+returns, and a token it obtains is cached for the next caller. A failed fetch
+is returned and not cached, so the next caller tries the source again. A nil
+argument returns nil, and
+a source that is already caching is returned unchanged, so wrapping twice is
+harmless.
+
+The `openai` and `vertex` providers fetch a token for every request attempt
+and send it as `Authorization: Bearer`; they wrap the source in
+`CachingTokenSource` themselves. The `anthropic`, `gemini`, `ollama`,
+`typesafe`, `voyage` and `sagemaker` providers return `ErrInvalidRequest` with
+the message `"<provider> does not support TokenSource"`. The `openai` provider
+also returns `ErrInvalidRequest` when both `APIKey` and `TokenSource` are set,
+and `vertex` when `APIKey` or `APIKeyFile` is set.
+
+The `llm/auth/azure` and `llm/auth/google` packages provide ready-made token
+sources:
+
+- `azure.NewTokenSource(cred)` takes an `azcore.TokenCredential`, or nil for
+  `azidentity.NewDefaultAzureCredential`, and requests the
+  `https://cognitiveservices.azure.com/.default` scope.
+- `google.NewTokenSource(ctx)` uses Application Default Credentials with the
+  `https://www.googleapis.com/auth/cloud-platform` scope. After a token it
+  returned is rejected with HTTP 401, it looks the credentials up again, so
+  the next request gets a new token rather than the one the oauth2 package
+  has cached. The oauth2 package takes the HTTP client for its token requests
+  from `ctx` (see `oauth2.HTTPClient`), and `ctx` is kept for later lookups,
+  so it should not be one that ends.
+- `google.FromOAuth2(ts)` adapts an existing `oauth2.TokenSource`. The
+  adapted source cannot be made to refresh after a 401, so a source that
+  caches its token returns a rejected token again until it expires.
+
+A source that fails makes the request fail with `ErrAuthentication`, without
+retrying; see [Error Handling](error_handling.md#credential-errors).
 
 ## RetryConfig
 
